@@ -31,6 +31,8 @@ const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05
 const ACTION_BINDINGS_UUID: Uuid = Uuid::from_u128(0xf364140b_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_TIMING_UUID: Uuid = Uuid::from_u128(0xf364140c_00b0_4240_ba50_05ca45bf8abc);
 const TRANSITION_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140d_00b0_4240_ba50_05ca45bf8abc);
+const TRACE_CONTROL_UUID: Uuid = Uuid::from_u128(0xf364140e_00b0_4240_ba50_05ca45bf8abc);
+const TRACE_RECORD_UUID: Uuid = Uuid::from_u128(0xf364140f_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -50,6 +52,8 @@ struct BleConnection {
     diagnostics: Option<Characteristic>,
     host_diagnostics: Option<Characteristic>,
     transition_diagnostics: Option<Characteristic>,
+    trace_control: Option<Characteristic>,
+    trace_record: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
     action_timing: Option<Characteristic>,
     control: Characteristic,
@@ -301,6 +305,68 @@ fn decode_native_transition_diagnostics(
         output_overflows: u32::from_le_bytes([data[6], data[7], data[8], data[9]]),
         pending_transitions: data[10],
     })
+}
+
+
+#[derive(Debug, Clone, Serialize)]
+struct InputTraceStatus {
+    enabled: bool,
+    capacity: u16,
+    oldest: u32,
+    next: u32,
+    overwritten: u32,
+}
+#[derive(Debug, Clone, Serialize)]
+struct InputTraceRecord {
+    sequence: u32,
+    timestamp_us: u32,
+    stage: u8,
+    kind: u8,
+    payload: Vec<u8>,
+}
+#[derive(Debug, Clone, Serialize)]
+struct InputTraceSnapshot {
+    status: InputTraceStatus,
+    records: Vec<InputTraceRecord>,
+}
+fn parse_trace_status(data: &[u8]) -> Result<InputTraceStatus, String> {
+    if data.len() != 16 || data[0] != 1 {
+        return Err("unsupported device trace status".to_string());
+    }
+    let u32le = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    let oldest = u32le(4);
+    let next = u32le(8);
+    let capacity = u16::from_le_bytes([data[2], data[3]]);
+    if capacity == 0 || capacity > 4096 || next < oldest ||
+       next - oldest > u32::from(capacity) {
+        return Err("device trace status is internally inconsistent".to_string());
+    }
+    Ok(InputTraceStatus {
+        enabled: data[1] == 1,
+        capacity, oldest, next, overwritten: u32le(12),
+    })
+}
+fn parse_trace_event(sequence: u32, data: &[u8]) -> Result<InputTraceRecord, String> {
+    if data.len() != 20 || data[0] != 1 || !(1..=2).contains(&data[1]) ||
+       !(1..=3).contains(&data[2]) || data[3] == 0 || data[3] > 12 {
+        return Err("invalid or unsupported input trace record".to_string());
+    }
+    Ok(InputTraceRecord {
+        sequence,
+        timestamp_us: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
+        stage: data[1],
+        kind: data[2],
+        payload: data[8..8 + usize::from(data[3])].to_vec(),
+    })
+}
+async fn trace_write(connection: &BleConnection, op: u8, argument: u32) -> Result<(), String> {
+    let ch = connection.trace_control.as_ref()
+        .ok_or_else(|| "update s3pad firmware to use device input tracing".to_string())?;
+    let mut cmd = [0u8; 5];
+    cmd[0] = op;
+    cmd[1..5].copy_from_slice(&argument.to_le_bytes());
+    connection.peripheral.write(ch, &cmd, WriteType::WithResponse).await
+        .map_err(|err| format!("cannot control input trace: {err}"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -779,6 +845,14 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == TRANSITION_DIAGNOSTICS_UUID),
+        trace_control: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == TRACE_CONTROL_UUID),
+        trace_record: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == TRACE_RECORD_UUID),
         action_timing: peripheral
             .characteristics()
             .into_iter()
@@ -891,6 +965,73 @@ async fn read_transport_diagnostics(
         diagnostics.transitions = Some(decode_native_transition_diagnostics(&transition_packet)?);
     }
     Ok(Some(diagnostics))
+}
+
+
+#[tauri::command]
+async fn get_trace_status(state: State<'_, AppState>) -> Result<Option<InputTraceStatus>, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(ch) = connection.trace_control.as_ref() else {
+        return Ok(None);
+    };
+    let bytes = connection.peripheral.read(ch).await
+        .map_err(|err| format!("cannot read trace status: {err}"))?;
+    Ok(Some(parse_trace_status(&bytes)?))
+}
+
+#[tauri::command]
+async fn set_trace_enabled(enabled: bool, state: State<'_, AppState>) -> Result<InputTraceStatus, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    trace_write(connection, if enabled { 1 } else { 2 }, 0).await?;
+    let ch = connection.trace_control.as_ref().ok_or_else(|| "trace unsupported".to_string())?;
+    let bytes = connection.peripheral.read(ch).await
+        .map_err(|err| format!("cannot verify trace status: {err}"))?;
+    let status = parse_trace_status(&bytes)?;
+    if status.enabled != enabled {
+        return Err("device failed to apply trace recording state".to_string());
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn clear_trace(state: State<'_, AppState>) -> Result<InputTraceStatus, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    trace_write(connection, 3, 0).await?;
+    let ch = connection.trace_control.as_ref().ok_or_else(|| "trace unsupported".to_string())?;
+    let bytes = connection.peripheral.read(ch).await
+        .map_err(|err| format!("cannot verify cleared trace: {err}"))?;
+    let status = parse_trace_status(&bytes)?;
+    if status.next != 0 || status.overwritten != 0 {
+        return Err("device did not clear the trace".to_string());
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn read_trace_snapshot(state: State<'_, AppState>) -> Result<InputTraceSnapshot, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let status_ch = connection.trace_control.as_ref()
+        .ok_or_else(|| "the connected firmware does not support input tracing".to_string())?;
+    let record_ch = connection.trace_record.as_ref()
+        .ok_or_else(|| "trace record characteristic not found".to_string())?;
+    let initial = connection.peripheral.read(status_ch).await
+        .map_err(|err| format!("cannot read trace status: {err}"))?;
+    let status = parse_trace_status(&initial)?;
+    if status.enabled {
+        return Err("Stop recording before exporting a stable snapshot".to_string());
+    }
+    let mut records = Vec::with_capacity((status.next - status.oldest) as usize);
+    for sequence in status.oldest..status.next {
+        trace_write(connection, 4, sequence).await?;
+        let bytes = connection.peripheral.read(record_ch).await
+            .map_err(|err| format!("trace record {sequence} could not be read: {err}"))?;
+        records.push(parse_trace_event(sequence, &bytes)?);
+    }
+    Ok(InputTraceSnapshot { status, records })
 }
 
 #[tauri::command]
@@ -1454,6 +1595,10 @@ pub fn run() {
             disconnect_bridge,
             get_bridge_info,
             read_transport_diagnostics,
+            get_trace_status,
+            set_trace_enabled,
+            clear_trace,
+            read_trace_snapshot,
             read_action_bindings,
             write_action_bindings,
             read_action_timing,
