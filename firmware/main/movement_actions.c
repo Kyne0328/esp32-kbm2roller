@@ -170,7 +170,8 @@ void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
          * Never hide a physically held W to manufacture a release. */
         if (t >= engine->config.tap_duration_ms) {
             deactivate(engine);
-        } else if (!has_key(out, KEY_W) &&
+        } else if ((has_key(out, KEY_A) || has_key(out, KEY_D)) &&
+                   !has_key(out, KEY_W) &&
                    (t / engine->config.tap_pulse_ms) % 2 == 0) {
             append_key(out, KEY_W);
         }

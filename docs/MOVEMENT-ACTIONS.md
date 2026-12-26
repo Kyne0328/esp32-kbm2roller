@@ -12,7 +12,7 @@ forwarded. The action hotkeys are consumed in native mode.
 
 | Physical activation | Action | Firmware behavior |
 |---|---|---|
-| Hold F6 (default) | Tap Strafe | Repeated W make/break pulses for up to 240 ms; turn the mouse yourself. No A/D requirement. A physically held W still takes precedence. |
+| Hold A or D and the bound Tap Strafe key (F6 by default) | Tap Strafe | Repeated W make/break pulses for up to 240 ms **only while A or D is physically held**; turn the mouse yourself. A physically held W takes precedence. |
 | Hold F7 | Neo Strafe | Cycles eight directional keyboard phases W / WD / D / DS / S / SA / A / AW. Pauses the synthetic direction if physical WASD is held. Does not rotate camera. |
 | Hold F8 | Bunny Hop | Pulses Space while held; repeated physical jump input remains owned by the user. No ground-contact sensor exists. |
 | Tap F9 | Superglide | One-shot jump followed by Left Ctrl after a configured delay; activate manually near the end of a mantle. |
@@ -35,19 +35,21 @@ verified to work with any particular title, frame rate or input configuration.
 The engine has no access to in-game position, state, wall contact or physics.
 These are user-activated HID key sequences, not guaranteed game actions.
 
-The BLE configuration application currently handles analog motion profiles;
-this action engine is intentionally configured at build time until a separate,
-versioned runtime settings extension is implemented. Do not confuse Input Lab
-trajectory previews with device-level movement output.
+The BLE configuration application supports live per-profile action keybindings and
+the master enable switch. Action pulse timings remain build-time options.
+Do not confuse Input Lab trajectory previews with device-level movement output.
 
 Host-side regression test: `bash scripts/test-native.sh`.
 Run a firmware build and real hardware/Windows tests before relying on it.
 
 ## One-button controls in the Windows app
 
-Open **Actions** in the configuration app. Click a binding and press one key, or
-use Mouse 4 / Mouse 5; the key is consumed only while native-HID actions are
-enabled. Each of the Raw, FPS, and Precision profiles has its own action binds.
+Open **Actions** in the configuration app. Click a binding and press one key
+(or select a convenient key such as C, V, or a mouse side button from the picker).
+One binding means **one configurable trigger**, not that every movement action
+needs no movement input. Tap Strafe still requires you to hold physical A or D
+while triggering it. The activation key is consumed only while native-HID actions
+are enabled. Each of the Raw, FPS, and Precision profiles has its own action binds.
 Assignments apply over an encrypted BLE link immediately and are persisted by
 **Save to device**. Escape cancels key capture; Backspace unbinds an action.
 Duplicate bindings, movement keys W/A/S/D, Space, and Escape are rejected.

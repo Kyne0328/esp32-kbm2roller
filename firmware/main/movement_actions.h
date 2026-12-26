@@ -44,6 +44,8 @@ void movement_actions_set_config(movement_actions_t *engine,
                                  const movement_actions_config_t *config);
 /* out is an owned copy from input_state_take; never modify the physical source state.
  * Defaults: F6=Tap, F7=Neo, F8=Bunny, F9=Superglide, F10=Mantle.
+ * The Tap Strafe binding arms a pulse sequence; A or D must be physically held
+ * for a W pulse to be appended. Trigger and directional input are distinct.
  * Bindings are per-profile and can be edited over BLE. Escape cancels. */
 void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
                            int64_t now_us);

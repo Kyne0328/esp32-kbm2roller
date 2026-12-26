@@ -17,7 +17,7 @@
   ];
   const ACTION_NAMES = ["Tap Strafe", "Neo Strafe", "Bunny Hop", "Superglide", "Mantle Jump"];
   const ACTION_DETAILS = [
-    "Forward input pulses · hold key",
+    "Hold A/D + assigned key · forward pulses",
     "Eight-direction movement · hold key",
     "Repeated jump pulses · hold key",
     "Jump / crouch timing · tap once",
@@ -182,7 +182,7 @@
   function renderActionBindings() {
     const supported = Boolean(state.connected && state.actions);
     $("actions-support").textContent = supported
-      ? (PROFILE_NAMES[state.selectedProfile] + " profile · one-button activation · native HID only")
+      ? (PROFILE_NAMES[state.selectedProfile] + " profile · one customizable trigger per action · native HID only")
       : state.connected
         ? "This firmware does not expose movement-action bindings. Update the s3pad firmware."
         : "Connect a compatible s3pad to edit action keys.";

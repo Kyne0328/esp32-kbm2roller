@@ -22,7 +22,7 @@ The repository includes **KBM XInput Control**, a Tauri-based Windows applicatio
 
 ![KBM XInput Control — Diagnostics](docs/images/config-app-diagnostics.svg)
 
-The app can edit WASD response, motion variation, walk/run behavior, mouse response, ADS, mappings and profiles over BLE. The **Actions** page also supports one-button activation and remapping of five native-HID movement actions, with per-profile keyboard or mouse-side-button bindings. USB XInput stays connected while settings are changed. Slider changes apply live; **Save to device** persists profiles to NVS.
+The app can edit WASD response, motion variation, walk/run behavior, mouse response, ADS, mappings and profiles over BLE. The **Actions** page also supports one customizable activation key per native-HID movement action, with per-profile keyboard or mouse-side-button bindings. Tap Strafe still requires physical A or D while triggering it. USB XInput stays connected while settings are changed. Slider changes apply live; **Save to device** persists profiles to NVS.
 
 See [config-app/README.md](config-app/README.md) and [docs/BLE-CONFIG.md](docs/BLE-CONFIG.md).
 

@@ -127,12 +127,19 @@ int main(void)
     assert(!has(&o, F8) && has(&o, SPACE));
 
 
-    /* Single button tap: A/D is no longer a prerequisite. */
+    /* A single bound activation key is enough to arm Tap Strafe,
+     * but the forward pulses require independently held lateral input. */
     movement_actions_init(&e);
     p = (hid_input_state_t){.keyboard_connected = true, .keys = {F6}};
     o = step(&e, p, 0);
-    assert(has(&o, W) && !has(&o, F6));
+    assert(!has(&o, W) && !has(&o, F6));
+    p.keys[1] = A;
+    o = step(&e, p, 8);
+    assert(has(&o, W) && has(&o, A));
     o = step(&e, p, 20);
+    assert(!has(&o, W) && has(&o, A));
+    p.keys[1] = 0;
+    o = step(&e, p, 36);
     assert(!has(&o, W));
 
     /* Rebind Tap to C; F6 becomes ordinary physical input again. */
@@ -144,22 +151,26 @@ int main(void)
     assert(!has(&o, W) && has(&o, F6));
     p.keys[0] = 0x06;
     o = step(&e, p, 10);
-    assert(has(&o, W) && !has(&o, 0x06));
+    assert(!has(&o, W) && !has(&o, 0x06));
+    p.keys[1] = D;
+    o = step(&e, p, 12);
+    assert(has(&o, W) && has(&o, D) && !has(&o, 0x06));
     movement_actions_set_bindings(&e, false, bindings);
-    o = step(&e, p, 11);
-    assert(has(&o, 0x06) && !has(&o, W));
+    o = step(&e, p, 13);
+    assert(has(&o, 0x06) && has(&o, D) && !has(&o, W));
 
     /* Side-button activation consumes only its own physical mouse bit. */
     movement_actions_init(&e);
     bindings[0] = 0x80; /* Mouse 4 */
     movement_actions_set_bindings(&e, true, bindings);
     p = (hid_input_state_t){.keyboard_connected = true, .mouse_connected = true,
+                            .keys = {A},
                             .mouse_buttons = 0x09}; /* Mouse 1 + Mouse 4 */
     o = step(&e, p, 100);
-    assert(has(&o, W) && o.mouse_buttons == 0x01);
+    assert(has(&o, W) && has(&o, A) && o.mouse_buttons == 0x01);
     p.mouse_buttons = 0x01;
     o = step(&e, p, 120);
-    assert(!has(&o, W) && o.mouse_buttons == 0x01);
+    assert(!has(&o, W) && has(&o, A) && o.mouse_buttons == 0x01);
     puts("native movement action tests passed");
     return 0;
 }
