@@ -692,6 +692,8 @@ static struct {
 #endif
 
 #if CONFIG_APP_OTA_RELAY
+/* Called by the BLE OTA service; reverse queue implementation follows below. */
+static bool reverse_enqueue(uint8_t type, const uint8_t *payload, uint8_t len);
 static SemaphoreHandle_t s_ota_reply_sem;
 static SemaphoreHandle_t s_ota_request_mutex;
 static volatile uint8_t s_ota_wait_token, s_ota_response_token;
