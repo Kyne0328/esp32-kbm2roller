@@ -515,10 +515,10 @@ static void cyclone_hid_service(const gamepad_state_t *state)
 }
 
 #if CONFIG_APP_USB_PASSTHROUGH
-static const uint8_t *passthrough_report_descriptor(void);
+static const uint8_t *passthrough_report_descriptor(uint8_t instance);
 #if CONFIG_APP_USB_PROXY
-static uint16_t proxy_get_cached_input(uint8_t report_id, uint8_t *buffer,
-                                       uint16_t requested);
+static uint16_t proxy_get_cached_input(uint8_t instance, uint8_t report_id,
+                                        uint8_t *buffer, uint16_t requested);
 #endif
 #endif
 
@@ -527,7 +527,7 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 {
     (void)instance;
 #if CONFIG_APP_USB_PASSTHROUGH
-    if (s_descriptor_passthrough) return passthrough_report_descriptor();
+    if (s_descriptor_passthrough) return passthrough_report_descriptor(instance);
 #endif
     return s_cyclone_hid_report_desc;
 }
@@ -535,11 +535,10 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t type,
                                uint8_t *buffer, uint16_t reqlen)
 {
-    (void)instance;
 #if CONFIG_APP_USB_PROXY
     if (s_descriptor_passthrough && usb_pad_proxy_active() &&
         type == HID_REPORT_TYPE_INPUT)
-        return proxy_get_cached_input(report_id, buffer, reqlen);
+        return proxy_get_cached_input(instance, report_id, buffer, reqlen);
 #endif
     (void)report_id;
     (void)type;
@@ -559,7 +558,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
         if (usb_pad_proxy_active() && buffer && bufsize &&
             (type == HID_REPORT_TYPE_OUTPUT || type == HID_REPORT_TYPE_FEATURE)) {
             uint8_t addr = 0, iface = 0;
-            if (usb_pad_proxy_source(&addr, &iface))
+            if (usb_pad_proxy_source_instance(instance, &addr, &iface))
                 (void)chip_link_proxy_send_set_report(addr, iface,
                         (uint8_t)type, report_id, buffer, bufsize);
             return;
@@ -699,15 +698,21 @@ static uint8_t s_proxy_report_descriptor[1024];
 static uint16_t s_proxy_report_length;
 static uint8_t s_proxy_addr, s_proxy_iface;
 static bool s_proxy_ids;
+/* Host slot 1 can become USB instance 0 when slot 0 is absent. */
+static uint8_t s_proxy_second_descriptor[1024];
+static uint16_t s_proxy_second_length;
+static uint8_t s_proxy_second_addr, s_proxy_second_iface;
+static bool s_proxy_second_ids;
 static bool s_proxy_active;
 static volatile bool s_proxy_requested;
 static volatile bool s_proxy_pending;
 static uint8_t s_proxy_pending_desc[1024];
 static uint16_t s_proxy_pending_len;
-static uint8_t s_proxy_pending_addr, s_proxy_pending_iface;
+static uint8_t s_proxy_pending_addr, s_proxy_pending_iface, s_proxy_pending_slot;
 static portMUX_TYPE s_proxy_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t s_proxy_dropped;
 typedef struct {
+    uint8_t instance;
     uint8_t report_id;
     uint8_t size;
     uint8_t payload[64];
@@ -716,32 +721,36 @@ typedef struct {
 static proxy_input_cache_t s_proxy_input_cache[8];
 static uint8_t s_proxy_input_cache_cursor;
 static portMUX_TYPE s_proxy_cache_lock = portMUX_INITIALIZER_UNLOCKED;
-static void proxy_cache_input(uint8_t id, const uint8_t *payload, uint8_t length)
+static void proxy_cache_input(uint8_t instance, uint8_t id,
+                              const uint8_t *payload, uint8_t length)
 {
     if (!payload || length > 64) return;
     taskENTER_CRITICAL(&s_proxy_cache_lock);
     proxy_input_cache_t *entry = NULL;
     for (int i = 0; i < 8; ++i)
         if (s_proxy_input_cache[i].present &&
-            s_proxy_input_cache[i].report_id == id) {
+            s_proxy_input_cache[i].report_id == id &&
+            s_proxy_input_cache[i].instance == instance) {
             entry = &s_proxy_input_cache[i]; break;
         }
     if (!entry) entry = &s_proxy_input_cache[s_proxy_input_cache_cursor++ % 8];
     entry->present = true;
+    entry->instance = instance;
     entry->report_id = id;
     entry->size = length;
     memcpy(entry->payload, payload, length);
     taskEXIT_CRITICAL(&s_proxy_cache_lock);
 }
-static uint16_t proxy_get_cached_input(uint8_t report_id, uint8_t *buffer,
-                                       uint16_t requested)
+static uint16_t proxy_get_cached_input(uint8_t instance, uint8_t report_id,
+                                        uint8_t *buffer, uint16_t requested)
 {
     if (!buffer || !requested) return 0;
     uint16_t size = 0;
     taskENTER_CRITICAL(&s_proxy_cache_lock);
     for (int i = 0; i < 8; ++i) {
         const proxy_input_cache_t *entry = &s_proxy_input_cache[i];
-        if (!entry->present || entry->report_id != report_id) continue;
+        if (!entry->present || entry->report_id != report_id ||
+            entry->instance != instance) continue;
         size = entry->size < requested ? entry->size : requested;
         memcpy(buffer, entry->payload, size);
         break;
@@ -750,12 +759,38 @@ static uint16_t proxy_get_cached_input(uint8_t report_id, uint8_t *buffer,
     return size;
 }
 
+#if CFG_TUD_HID < 2
+#error "Bidirectional native HID proxy requires two TinyUSB HID instances"
+#endif
 static uint8_t s_proxy_configuration[] = {
     TUD_CONFIG_DESCRIPTOR(1,1,0,TUD_CONFIG_DESC_LEN+TUD_HID_DESC_LEN,
                           TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP,100),
     TUD_HID_DESCRIPTOR(0,0,HID_ITF_PROTOCOL_NONE,1024,
                        0x81,CFG_TUD_HID_EP_BUFSIZE,1)
 };
+static uint8_t s_proxy_configuration_two[] = {
+    TUD_CONFIG_DESCRIPTOR(1,2,0,TUD_CONFIG_DESC_LEN+2*TUD_HID_DESC_LEN,
+                          TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP,100),
+    TUD_HID_DESCRIPTOR(0,0,HID_ITF_PROTOCOL_NONE,1024,
+                       0x81,CFG_TUD_HID_EP_BUFSIZE,1),
+    TUD_HID_DESCRIPTOR(1,0,HID_ITF_PROTOCOL_NONE,1024,
+                       0x82,CFG_TUD_HID_EP_BUFSIZE,1),
+};
+static uint8_t proxy_iface_count(void)
+{
+    return (s_proxy_report_length ? 1u : 0u) +
+           (s_proxy_second_length ? 1u : 0u);
+}
+static bool proxy_present(void) { return proxy_iface_count() != 0; }
+static uint8_t proxy_instance_from_source(uint8_t address, uint8_t iface)
+{
+    if (s_proxy_report_length && address == s_proxy_addr && iface == s_proxy_iface)
+        return 0;
+    if (s_proxy_second_length && address == s_proxy_second_addr &&
+        iface == s_proxy_second_iface)
+        return s_proxy_report_length ? 1u : 0u;
+    return 0xffu;
+}
 static bool proxy_report_ids(const uint8_t *data, size_t length)
 {
     for (size_t i = 0; i < length;) {
