@@ -398,6 +398,24 @@ static void mapper_task(void *arg)
             /* Consume ordered physical press/release edges before sending the
              * current absolute state. This avoids losing sub-tick transitions
              * received by UART while the mapper was asleep. */
+            /* Capture mouse relative motion separately from state transitions.
+             * Bytes: button mask, two signed 32-bit deltas, signed wheel16.
+             * Received is pad-side after UART, not a hardware host timestamp. */
+            if (in.mouse_dx || in.mouse_dy || in.mouse_wheel) {
+                const int32_t x = in.mouse_dx, y = in.mouse_dy;
+                const int16_t wheel = (int16_t)(in.mouse_wheel > INT16_MAX ? INT16_MAX :
+                                                 in.mouse_wheel < INT16_MIN ? INT16_MIN :
+                                                 in.mouse_wheel);
+                uint8_t motion[11] = {in.mouse_buttons};
+                for (int i = 0; i < 4; ++i) {
+                    motion[1 + i] = (uint8_t)((uint32_t)x >> (i * 8));
+                    motion[5 + i] = (uint8_t)((uint32_t)y >> (i * 8));
+                }
+                motion[9] = (uint8_t)wheel;
+                motion[10] = (uint8_t)((uint16_t)wheel >> 8);
+                input_trace_record_input(INPUT_TRACE_STAGE_RECEIVED, motion,
+                                         sizeof(motion), INPUT_TRACE_KIND_MOUSE);
+            }
             hid_input_state_t edge;
             unsigned edges = 0;
             hid_transition_t last_captured = {0};
