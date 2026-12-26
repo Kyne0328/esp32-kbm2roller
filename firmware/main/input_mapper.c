@@ -347,7 +347,7 @@ static void mapper_task(void *arg)
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD
         if (native_mode != was_native_mode) {
             /* Previous USB identity/session must never inherit old press edges. */
-            input_state_transitions_clear();
+            input_state_set_transition_capture(native_mode);
             was_native_mode = native_mode;
         }
 #endif

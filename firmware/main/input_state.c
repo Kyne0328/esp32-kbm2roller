@@ -17,9 +17,11 @@ static hid_input_state_t s_state;
  * samples it, including press+release arriving within one 1ms mapper tick.
  * Motion deltas remain in the existing saturating accumulator. */
 static hid_transition_queue_t s_input_edges;
+static bool s_capture_transitions;
 
 static void record_edge_locked(void)
 {
+    if (!s_capture_transitions) return;
     const hid_transition_t next = hid_transition_from_input(&s_state);
     hid_transition_queue_push(&s_input_edges, &next);
 }
@@ -163,6 +165,17 @@ void input_state_transitions_clear(void)
 {
     taskENTER_CRITICAL(&s_mux);
     hid_transition_queue_clear(&s_input_edges);
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+void input_state_set_transition_capture(bool enabled)
+{
+    taskENTER_CRITICAL(&s_mux);
+    if (s_capture_transitions != enabled) {
+        /* Keep the XInput path free of stale native-only queued transitions. */
+        hid_transition_queue_clear(&s_input_edges);
+        s_capture_transitions = enabled;
+    }
     taskEXIT_CRITICAL(&s_mux);
 }
 
