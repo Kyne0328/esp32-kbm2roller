@@ -111,6 +111,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
 "$out"
 rm -f "$out"
 
+out="$root/.native-test-diagnostic-timeline"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
+  "$root/firmware/main/diagnostic_timeline.c" "$root/tests/test_diagnostic_timeline.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-native-scale"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/native_mouse_scale.c" "$root/tests/test_native_mouse_scale.c" -o "$out"
