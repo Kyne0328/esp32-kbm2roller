@@ -19,6 +19,12 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#if CONFIG_APP_OTA_LINK_RX
+#include "ota_ble.h"
+#endif
+#if CONFIG_APP_OTA_RELAY
+#include "freertos/semphr.h"
+#endif
 #if CONFIG_APP_LINK_BACKCHANNEL
 #include "link_management.h"
 #if CONFIG_APP_USB_PROXY
@@ -56,6 +62,11 @@ static const char *TAG = "link";
 #define LINK_TYPE_MGMT_REPLY   0x11 /* correlated internal capabilities reply  */
 #define LINK_TYPE_KEYBOARD_LEDS 0x31 /* pad -> input host keyboard LEDs u8         */
 #define LINK_TYPE_PROXY_RAW 0x44 /* host -> pad raw HID report chunks           */
+#if CONFIG_APP_OTA_LINK_RX || CONFIG_APP_OTA_RELAY
+#define LINK_TYPE_OTA_CTRL 0x50 /* pad -> input, 20-byte OTA control          */
+#define LINK_TYPE_OTA_DATA 0x51 /* pad -> input, offset + up to 16 bytes      */
+#define LINK_TYPE_OTA_ACK  0x52 /* input -> pad, status/result                */
+#endif
 
 #define LINK_PRESENT_MOUSE    0x01
 #define LINK_PRESENT_KEYBOARD 0x02
@@ -143,6 +154,12 @@ typedef struct {
             uint8_t keys[6];
         } kbd;
         uint16_t consumer;
+#if CONFIG_APP_OTA_LINK_RX
+        struct {
+            uint8_t token, result;
+            uint8_t status[20];
+        } ota;
+#endif
 #if CONFIG_APP_USB_PROXY
         struct {
             uint8_t address, interface_num, length;
@@ -451,6 +468,13 @@ static void sender_task(void *arg)
                     off += n;
                 }
 #endif
+
+#if CONFIG_APP_OTA_LINK_RX
+            } else if (evt.type == LINK_TYPE_OTA_ACK) {
+                uint8_t packet[22] = {evt.ota.token, evt.ota.result};
+                memcpy(packet + 2, evt.ota.status, 20);
+                (void)frame_send(LINK_TYPE_OTA_ACK, packet, sizeof(packet));
+#endif
             } else if (evt.type == LINK_TYPE_CONSUMER) {
                 const uint8_t cp[2] = {(uint8_t)evt.consumer,
                                        (uint8_t)(evt.consumer >> 8)};
@@ -560,6 +584,26 @@ static void sender_task(void *arg)
 
 
 #if CONFIG_APP_LINK_BACKCHANNEL
+
+#if CONFIG_APP_OTA_LINK_RX
+static void input_ota_process_frame(uint8_t kind, const uint8_t *payload, uint8_t len)
+{
+    if (!s_tx_queue || len < 2) return;
+    link_evt_t reply = {.type = LINK_TYPE_OTA_ACK};
+    reply.ota.token = payload[0];
+    esp_err_t result = ESP_ERR_INVALID_ARG;
+    if (kind == LINK_TYPE_OTA_CTRL && len == 21) {
+        result = ota_ble_control(payload + 1);
+    } else if (kind == LINK_TYPE_OTA_DATA && len >= 6 &&
+               len <= OTA_BLE_CHUNK_MAX + 5) {
+        result = ota_ble_data(payload + 1, len - 1);
+    }
+    reply.ota.result = result == ESP_OK ? 0 : 1;
+    ota_ble_status(reply.ota.status);
+    if (xQueueSend(s_tx_queue, &reply, pdMS_TO_TICKS(100)) != pdTRUE)
+        ESP_LOGE(TAG, "input OTA acknowledgment queue saturated");
+}
+#endif
 /* Reverse UART is a separate wire; sender TX task is never a UART reader. */
 static void backchannel_receive_task(void *arg)
 {
@@ -605,6 +649,11 @@ static void backchannel_receive_task(void *arg)
                     s_proxy_ack_code = payload[1];
                     s_proxy_ack_pending = true;
 #endif
+#if CONFIG_APP_OTA_LINK_RX
+                } else if (type == LINK_TYPE_OTA_CTRL ||
+                           type == LINK_TYPE_OTA_DATA) {
+                    input_ota_process_frame(type, payload, len);
+#endif
 #if CONFIG_APP_USB_HID_HOST
                 } else if (type == LINK_TYPE_KEYBOARD_LEDS && len == 1) {
                     usb_hid_host_request_keyboard_leds(payload[0] & 0x1fu);
@@ -640,6 +689,54 @@ static struct {
     uint8_t address, iface, token, length, position;
     uint8_t data[64];
 } s_proxy_raw;
+#endif
+
+#if CONFIG_APP_OTA_RELAY
+static SemaphoreHandle_t s_ota_reply_sem;
+static SemaphoreHandle_t s_ota_request_mutex;
+static volatile uint8_t s_ota_wait_token, s_ota_response_token;
+static volatile uint8_t s_ota_response_code;
+static uint8_t s_ota_reply_status[20] = {1};
+static uint8_t s_ota_next_token;
+bool chip_link_remote_ota_status(uint8_t out[20])
+{
+    if (!out) return false;
+    if (!s_ota_request_mutex ||
+        xSemaphoreTake(s_ota_request_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
+        return false;
+    memcpy(out, s_ota_reply_status, 20);
+    xSemaphoreGive(s_ota_request_mutex);
+    return true;
+}
+static bool remote_ota_request(uint8_t type, const uint8_t *payload, uint8_t len)
+{
+    if (!payload || !s_ota_request_mutex || !s_ota_reply_sem ||
+        len == 0 || len >= LINK_PAYLOAD_MAX ||
+        xSemaphoreTake(s_ota_request_mutex, pdMS_TO_TICKS(6000)) != pdTRUE)
+        return false;
+    uint8_t request[LINK_PAYLOAD_MAX] = {++s_ota_next_token};
+    memcpy(request + 1, payload, len);
+    s_ota_wait_token = request[0];
+    s_ota_response_token = 0;
+    while (xSemaphoreTake(s_ota_reply_sem, 0) == pdTRUE) {}
+    bool accepted = reverse_enqueue(type, request, len + 1);
+    if (accepted) {
+        accepted = xSemaphoreTake(s_ota_reply_sem,
+                                  pdMS_TO_TICKS(5000)) == pdTRUE &&
+                   s_ota_response_token == s_ota_wait_token &&
+                   s_ota_response_code == 0;
+    }
+    xSemaphoreGive(s_ota_request_mutex);
+    return accepted;
+}
+bool chip_link_remote_ota_control(const uint8_t packet[20])
+{
+    return remote_ota_request(LINK_TYPE_OTA_CTRL, packet, 20);
+}
+bool chip_link_remote_ota_data(const uint8_t *packet, uint8_t len)
+{
+    return remote_ota_request(LINK_TYPE_OTA_DATA, packet, len);
+}
 #endif
 static uint8_t s_peer_present;
 #if CONFIG_APP_LINK_BACKCHANNEL
@@ -848,6 +945,18 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
         }
         break;
     }
+#endif
+#if CONFIG_APP_OTA_RELAY
+    case LINK_TYPE_OTA_ACK:
+        if (len != 22 || !s_ota_reply_sem) return;
+        mark_valid_frame(seq);
+        if (p[0] == s_ota_wait_token) {
+            s_ota_response_token = p[0];
+            s_ota_response_code = p[1];
+            memcpy(s_ota_reply_status, p + 2, 20);
+            xSemaphoreGive(s_ota_reply_sem);
+        }
+        break;
 #endif
     case LINK_TYPE_HOST_STATS:
         if (len != 8) return;
@@ -1154,6 +1263,11 @@ esp_err_t chip_link_start(void)
 #if CONFIG_APP_LINK_RECEIVER
 #if CONFIG_APP_LINK_BACKCHANNEL
     s_reverse_tx_queue = xQueueCreate(8, sizeof(link_reverse_msg_t));
+#if CONFIG_APP_OTA_RELAY
+    s_ota_reply_sem = xSemaphoreCreateBinary();
+    s_ota_request_mutex = xSemaphoreCreateMutex();
+    if (!s_ota_reply_sem || !s_ota_request_mutex) return ESP_ERR_NO_MEM;
+#endif
     if (!s_reverse_tx_queue ||
         xTaskCreate(reverse_sender_task, "link_reverse_tx", 3072,
                     NULL, 5, NULL) != pdPASS)

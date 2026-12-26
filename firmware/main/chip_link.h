@@ -104,6 +104,14 @@ typedef struct {
 } chip_link_host_stats_t;
 void chip_link_get_host_stats(chip_link_host_stats_t *out);
 
+#if CONFIG_APP_OTA_RELAY
+/* Reliable per-packet remote update writes: no input events or firmware data
+ * are accepted without the input board's own physical confirmation button. */
+bool chip_link_remote_ota_control(const uint8_t packet[20]);
+bool chip_link_remote_ota_data(const uint8_t *packet, uint8_t len);
+bool chip_link_remote_ota_status(uint8_t out[20]);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
