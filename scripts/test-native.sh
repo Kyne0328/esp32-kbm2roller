@@ -142,5 +142,6 @@ python3 -m unittest discover -s "$root/tests" -p 'test_*analyzer.py' -v
 python3 -m unittest discover -s "$root/tests" -p 'test_gameplay_statistics.py' -v
 python3 -m unittest discover -s "$root/tests" -p 'test_calibrate_input.py' -v
 python3 -m unittest discover -s "$root/tests" -p 'test_input_trace.py' -v
+python3 -m unittest discover -s "$root/tests" -p 'test_trace_replay.py' -v
 python3 -m unittest discover -s "$root/tests" -p 'test_ota_partition.py' -v
 python3 "$root/scripts/validate_ota_partition.py" "$root/firmware/partitions-ota-4mb.csv"

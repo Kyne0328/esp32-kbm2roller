@@ -34,3 +34,25 @@ The pad firmware now implements an opt-in 256-event ring buffer with two encrypt
 ## Privacy and physical confirmation
 
 Recording actual keystrokes over a Just Works encrypted BLE session requires physical authorization. Hold GPIO `CONFIG_APP_TRACE_CONFIRM_GPIO` (default GPIO0) low while selecting **Start recording** in Diagnostics. The capture is bound to the initiating BLE connection, automatically cleared on disconnect, and readable for up to 120 seconds. A new recording clears the previous buffer. Record data is inaccessible to other connection handles. The user must export before disconnecting; changing BLE devices does not transfer capture ownership. Treat the exported JSONL as sensitive and delete it when no longer needed.
+
+## Deterministic offline trace replay for regression tests
+
+`scripts/replay_input_trace.py` reconstructs a canonical, zero-based JSONL
+fixture from a previously recorded `physical` or `emitted` trace. Example:
+
+```sh
+python3 scripts/replay_input_trace.py trace.jsonl --stage physical --output physical-replay.jsonl
+python3 scripts/analyze_input_trace.py comparison.jsonl --require-complete
+```
+
+The replay output preserves event order and inter-event microsecond delays.
+It reuses the strict 32 MiB / 500,000-record validation limits from the trace
+analyzer, detects out-of-order timestamps, and never sends USB, BLE or virtual
+keyboard input. It can be checked into a first-party regression fixture and
+replayed repeatedly in a native software test harness. For confidential
+keystroke captures, store fixtures only in a restricted location, not Git.
+
+**Not a hardware sequencer:** This tool does not inject captured events back
+into the ESP32, and cannot validate bus delivery or timing without externally
+synchronized physical measurements. The broader stored-playback roadmap
+remains a separate supported-mode and hardware-verification task.
