@@ -97,6 +97,9 @@ static ble_uuid128_t s_transition_diag_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_action_timing_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0c, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_usb_completions_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x14, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_native_axes_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x13, 0x14, 0x64, 0xf3);
@@ -662,6 +665,29 @@ static int diagnostics_access(uint16_t conn_handle, uint16_t attr_handle,
     return append_flat(ctxt->om, data, sizeof(data));
 }
 
+/* v1: flags and four little-endian u32 counters/intervals. */
+static int usb_completions_access(uint16_t conn_handle, uint16_t attr_handle,
+                                  struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
+    uint8_t packet[20] = {1};
+#if CONFIG_APP_USB_PAD
+    usb_pad_stats_t stats;
+    usb_pad_get_stats(&stats);
+    if (stats.mounted) packet[1] |= 1u;
+    if (stats.passthrough) packet[1] |= 2u;
+    uint32_t values[] = {
+        stats.completed_reports, stats.failed_reports,
+        stats.last_completion_interval_us, stats.max_completion_interval_us
+    };
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            packet[4 + i * 4 + j] = (uint8_t)(values[i] >> (8 * j));
+#endif
+    return append_flat(ctxt->om, packet, sizeof(packet));
+}
+
 static int host_diag_access(uint16_t conn_handle, uint16_t attr_handle,
                             struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -1048,6 +1074,11 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
             {
                 .uuid = &s_host_diag_uuid.u,
                 .access_cb = host_diag_access,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            {
+                .uuid = &s_usb_completions_uuid.u,
+                .access_cb = usb_completions_access,
                 .flags = BLE_GATT_CHR_F_READ,
             },
 #if CONFIG_APP_USB_PROXY

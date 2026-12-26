@@ -315,3 +315,16 @@ percentage LE16 and vertical percentage LE16. Both gains are validated from
 connection, apply live in generic native HID, and persist when **Save to device**
 is selected. XInput translation and raw single-interface HID proxy reports
 are unaffected. Older firmware without this characteristic continues to work.
+
+## USB completion telemetry
+
+Characteristic `f3641414-00b0-4240-ba50-05ca45bf8abc` is a read-only
+20-byte schema v1: version at byte 0, mounted/native mode flags byte 1,
+reserved bytes 2–3, and LE32 values for total completed USB IN transfers
+(bytes 4–7), failed USB IN transfers (8–11), last successful transfer
+completion interval in microseconds (12–15), and maximum interval (16–19).
+
+The counters are incremented on HID and XInput endpoint transfer-completion
+callbacks. They are not report-enqueue counters, USB poll rates, synchronized
+host-to-device latencies, or evidence that a Windows application processed
+the reports. Counts cover multiple output interfaces and USB sessions.

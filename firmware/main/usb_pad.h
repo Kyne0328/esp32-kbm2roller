@@ -30,6 +30,10 @@ extern "C" {
 typedef struct {
     uint32_t queued_reports;
     uint32_t busy_reports;
+    uint32_t completed_reports;
+    uint32_t failed_reports;
+    uint32_t last_completion_interval_us;
+    uint32_t max_completion_interval_us;
     uint32_t transition_overflows;
     uint32_t source_transition_overflows;
     uint8_t pending_transitions;

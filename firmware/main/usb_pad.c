@@ -24,6 +24,46 @@
 static const char *TAG = "usb_pad";
 static volatile uint32_t s_usb_reports_queued;
 static volatile uint32_t s_usb_reports_busy;
+static volatile uint32_t s_usb_reports_completed;
+static volatile uint32_t s_usb_reports_failed;
+static volatile uint32_t s_usb_last_completion_us;
+static volatile uint32_t s_usb_completion_interval_us;
+static volatile uint32_t s_usb_completion_max_us;
+
+/* USB transfer completion is not the same as TinyUSB enqueue, and is not
+ * proof that the host application processed the report. */
+static void usb_report_completion(bool success)
+{
+    if (!success) {
+        __atomic_add_fetch(&s_usb_reports_failed, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    const uint32_t now = (uint32_t)esp_timer_get_time();
+    const uint32_t previous = __atomic_exchange_n(
+        &s_usb_last_completion_us, now, __ATOMIC_RELAXED);
+    if (previous) {
+        const uint32_t dt = now - previous;
+        __atomic_store_n(&s_usb_completion_interval_us, dt, __ATOMIC_RELAXED);
+        uint32_t max = __atomic_load_n(&s_usb_completion_max_us, __ATOMIC_RELAXED);
+        while (dt > max &&
+               !__atomic_compare_exchange_n(&s_usb_completion_max_us, &max, dt,
+                                             false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    }
+    __atomic_add_fetch(&s_usb_reports_completed, 1, __ATOMIC_RELAXED);
+}
+
+void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len)
+{
+    (void)instance; (void)report; (void)len;
+    usb_report_completion(true);
+}
+
+void tud_hid_report_failed_cb(uint8_t instance, hid_report_type_t report_type,
+                              uint8_t const *report, uint16_t transferred)
+{
+    (void)instance; (void)report_type; (void)report; (void)transferred;
+    usb_report_completion(false);
+}
 
 /* ------------------------------------------------------------------ descriptors */
 
@@ -235,6 +275,7 @@ static uint16_t xinput_open(uint8_t rhport, tusb_desc_interface_t const *desc_in
 
     /* A bus reset or re-enumeration invalidates reports cached for the previous host session. */
     s_last_report_valid = false;
+    __atomic_store_n(&s_usb_last_completion_us, 0, __ATOMIC_RELAXED);
     s_mounted = true;
 
     /* Arm the OUT endpoint so the host can send rumble and LED packets immediately. */
@@ -269,6 +310,10 @@ static bool xinput_control_xfer_cb(uint8_t rhport, uint8_t stage,
 static bool xinput_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result,
                            uint32_t xferred_bytes)
 {
+    if (ep_addr == XINPUT_EP_IN) {
+        usb_report_completion(result == XFER_RESULT_SUCCESS);
+        return true;
+    }
     if (ep_addr != XINPUT_EP_OUT || result != XFER_RESULT_SUCCESS) {
         return true;
     }
@@ -1147,6 +1192,12 @@ void usb_pad_get_stats(usb_pad_stats_t *out)
     if (!out) return;
     out->queued_reports = s_usb_reports_queued;
     out->busy_reports = s_usb_reports_busy;
+    out->completed_reports = __atomic_load_n(&s_usb_reports_completed, __ATOMIC_RELAXED);
+    out->failed_reports = __atomic_load_n(&s_usb_reports_failed, __ATOMIC_RELAXED);
+    out->last_completion_interval_us =
+        __atomic_load_n(&s_usb_completion_interval_us, __ATOMIC_RELAXED);
+    out->max_completion_interval_us =
+        __atomic_load_n(&s_usb_completion_max_us, __ATOMIC_RELAXED);
 #if CONFIG_APP_USB_PASSTHROUGH
     out->transition_overflows = s_pt_queue.overflows;
     out->source_transition_overflows = input_state_transition_overflows();

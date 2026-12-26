@@ -38,6 +38,7 @@ const NATIVE_PROXY_UUID: Uuid = Uuid::from_u128(0xf3641410_00b0_4240_ba50_05ca45
 const OTA_CONTROL_UUID: Uuid = Uuid::from_u128(0xf3641411_00b0_4240_ba50_05ca45bf8abc);
 const OTA_DATA_UUID: Uuid = Uuid::from_u128(0xf3641412_00b0_4240_ba50_05ca45bf8abc);
 const NATIVE_AXES_UUID: Uuid = Uuid::from_u128(0xf3641413_00b0_4240_ba50_05ca45bf8abc);
+const USB_COMPLETIONS_UUID: Uuid = Uuid::from_u128(0xf3641414_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -57,6 +58,7 @@ struct BleConnection {
     diagnostics: Option<Characteristic>,
     host_diagnostics: Option<Characteristic>,
     transition_diagnostics: Option<Characteristic>,
+    usb_completions: Option<Characteristic>,
     trace_control: Option<Characteristic>,
     trace_record: Option<Characteristic>,
     native_proxy: Option<Characteristic>,
@@ -523,6 +525,29 @@ async fn trace_write(connection: &BleConnection, op: u8, argument: u32) -> Resul
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct UsbCompletionDiagnostics {
+    completed: u32,
+    failed: u32,
+    last_interval_us: u32,
+    max_interval_us: u32,
+}
+
+fn decode_usb_completions(packet: &[u8]) -> Result<UsbCompletionDiagnostics, String> {
+    if packet.len() != 20 || packet[0] != 1 || packet[1] & !3 != 0 {
+        return Err("unsupported USB completion diagnostics packet".to_string());
+    }
+    let word = |pos: usize| u32::from_le_bytes([
+        packet[pos], packet[pos + 1], packet[pos + 2], packet[pos + 3],
+    ]);
+    Ok(UsbCompletionDiagnostics {
+        completed: word(4),
+        failed: word(8),
+        last_interval_us: word(12),
+        max_interval_us: word(16),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct TransportDiagnostics {
     link_enabled: bool,
     peer_alive: bool,
@@ -536,6 +561,7 @@ struct TransportDiagnostics {
     busy_usb_reports: u16,
     host: Option<HostInputDiagnostics>,
     transitions: Option<NativeTransitionDiagnostics>,
+    usb_completions: Option<UsbCompletionDiagnostics>,
 }
 
 fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, String> {
@@ -563,6 +589,7 @@ fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, Str
         busy_usb_reports: u16::from_le_bytes([data[18], data[19]]),
         host: None,
         transitions: None,
+        usb_completions: None,
     })
 }
 
@@ -998,6 +1025,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == TRANSITION_DIAGNOSTICS_UUID),
+        usb_completions: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == USB_COMPLETIONS_UUID),
         trace_control: peripheral
             .characteristics()
             .into_iter()
@@ -1132,6 +1163,14 @@ async fn read_transport_diagnostics(
             .await
             .map_err(|err| format!("cannot read native input transition counters: {err}"))?;
         diagnostics.transitions = Some(decode_native_transition_diagnostics(&transition_packet)?);
+    }
+    if let Some(ch) = connection.usb_completions.as_ref() {
+        let packet = connection
+            .peripheral
+            .read(ch)
+            .await
+            .map_err(|err| format!("cannot read USB completion counters: {err}"))?;
+        diagnostics.usb_completions = Some(decode_usb_completions(&packet)?);
     }
     Ok(Some(diagnostics))
 }

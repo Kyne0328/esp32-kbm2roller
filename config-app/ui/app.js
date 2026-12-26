@@ -1320,6 +1320,14 @@
       $("transport-timeouts").textContent = diagnostics.peer_timeouts.toLocaleString();
       $("transport-queued").textContent = diagnostics.queued_usb_reports.toLocaleString();
       $("transport-busy").textContent = diagnostics.busy_usb_reports.toLocaleString();
+      const transfers = diagnostics.usb_completions;
+      $("usb-completed").textContent = transfers
+        ? transfers.completed.toLocaleString() : "Requires firmware update";
+      $("usb-failed").textContent = transfers ? transfers.failed.toLocaleString() : "—";
+      $("usb-last-us").textContent = transfers?.last_interval_us
+        ? transfers.last_interval_us.toLocaleString() + " µs" : "—";
+      $("usb-max-us").textContent = transfers?.max_interval_us
+        ? transfers.max_interval_us.toLocaleString() + " µs" : "—";
       const transitions = diagnostics.transitions;
       $("native-source-overflow").textContent =
         transitions ? transitions.source_overflows.toLocaleString() : "Requires firmware update";
