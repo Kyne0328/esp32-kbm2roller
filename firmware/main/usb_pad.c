@@ -619,8 +619,144 @@ static const uint8_t s_passthrough_hid_report_desc[] = {
     0x75,0x10, 0x95,0x01, 0x81,0x00, 0xC0,
 };
 
+
+#if CONFIG_APP_USB_PROXY
+#include "hid_descriptor_validate.h"
+#include "freertos/queue.h"
+/* Native HID report proxy is a separate output backend. It deliberately
+ * retains ESP32-KK's generic USB device identity and supports one standard
+ * HID interface, not vendor driver impersonation. */
+typedef struct {
+    uint8_t source_address, source_interface, length;
+    uint8_t bytes[64];
+} proxy_hid_report_t;
+static QueueHandle_t s_proxy_reports;
+static uint8_t s_proxy_report_descriptor[1024];
+static uint16_t s_proxy_report_length;
+static uint8_t s_proxy_addr, s_proxy_iface;
+static bool s_proxy_ids;
+static bool s_proxy_active;
+static volatile bool s_proxy_requested;
+static volatile bool s_proxy_pending;
+static uint8_t s_proxy_pending_desc[1024];
+static uint16_t s_proxy_pending_len;
+static uint8_t s_proxy_pending_addr, s_proxy_pending_iface;
+static portMUX_TYPE s_proxy_lock = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t s_proxy_dropped;
+static uint8_t s_proxy_configuration[] = {
+    TUD_CONFIG_DESCRIPTOR(1,1,0,TUD_CONFIG_DESC_LEN+TUD_HID_DESC_LEN,
+                          TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP,100),
+    TUD_HID_DESCRIPTOR(0,0,HID_ITF_PROTOCOL_NONE,1024,
+                       0x81,CFG_TUD_HID_EP_BUFSIZE,1)
+};
+static bool proxy_report_ids(const uint8_t *data, size_t length)
+{
+    for (size_t i = 0; i < length;) {
+        const uint8_t prefix = data[i++];
+        if (prefix == 0xfe) {
+            if (length - i < 2) return false;
+            i += (size_t)data[i] + 2;
+            if (i > length) return false;
+        } else {
+            unsigned size = prefix & 3u;
+            if (size == 3) size = 4;
+            if (length - i < size) return false;
+            if ((prefix & 0xfcu) == 0x84u) return true;
+            i += size;
+        }
+    }
+    return false;
+}
+void usb_pad_proxy_request(bool enable) { s_proxy_requested = enable; }
+bool usb_pad_proxy_available(void) { return s_proxy_report_length != 0; }
+bool usb_pad_proxy_active(void) { return s_proxy_active; }
+uint32_t usb_pad_proxy_drops(void) { return s_proxy_dropped; }
+bool usb_pad_proxy_descriptor_received(uint8_t address, uint8_t iface,
+                                       const uint8_t *data, uint16_t length)
+{
+    if (!data || !length || length > sizeof(s_proxy_pending_desc) ||
+        hid_descriptor_validate(data, length, CFG_TUD_HID_EP_BUFSIZE) != HID_DESCRIPTOR_VALID)
+        return false;
+    taskENTER_CRITICAL(&s_proxy_lock);
+    memcpy(s_proxy_pending_desc, data, length);
+    s_proxy_pending_len = length;
+    s_proxy_pending_addr = address;
+    s_proxy_pending_iface = iface;
+    s_proxy_pending = true;
+    taskEXIT_CRITICAL(&s_proxy_lock);
+    return true;
+}
+void usb_pad_proxy_detached(uint8_t address, uint8_t iface)
+{
+    if (s_proxy_report_length && (address != s_proxy_addr || iface != s_proxy_iface))
+        return;
+    taskENTER_CRITICAL(&s_proxy_lock);
+    s_proxy_pending_len = 0;
+    s_proxy_pending = true;
+    taskEXIT_CRITICAL(&s_proxy_lock);
+}
+bool usb_pad_proxy_raw_input(uint8_t address, uint8_t iface,
+                             const uint8_t *data, uint8_t length)
+{
+    if (!data || !length || length > 64 || !s_proxy_reports ||
+        !s_proxy_active || address != s_proxy_addr || iface != s_proxy_iface)
+        return false;
+    proxy_hid_report_t next = {.source_address=address,
+                               .source_interface=iface, .length=length};
+    memcpy(next.bytes, data, length);
+    if (xQueueSend(s_proxy_reports, &next, 0) != pdPASS) {
+        ++s_proxy_dropped;
+        return false;
+    }
+    return true;
+}
+static void proxy_flush_one(void)
+{
+    if (!s_proxy_active || !tud_hid_ready() || !s_proxy_reports) return;
+    proxy_hid_report_t next;
+    if (xQueuePeek(s_proxy_reports, &next, 0) != pdTRUE) return;
+    const uint8_t report_id = s_proxy_ids ? next.bytes[0] : 0;
+    if (s_proxy_ids && (report_id == 0 || next.length < 2)) {
+        (void)xQueueReceive(s_proxy_reports, &next, 0);
+        ++s_proxy_dropped;
+        return;
+    }
+    const uint8_t offset = s_proxy_ids ? 1 : 0;
+    if (tud_hid_n_report(0, report_id, next.bytes + offset, next.length - offset)) {
+        (void)xQueueReceive(s_proxy_reports, &next, 0);
+        ++s_usb_reports_queued;
+    } else ++s_usb_reports_busy;
+}
+static void proxy_install_pending(void)
+{
+    bool updated = false;
+    taskENTER_CRITICAL(&s_proxy_lock);
+    if (s_proxy_pending) {
+        s_proxy_report_length = s_proxy_pending_len;
+        if (s_proxy_report_length) {
+            memcpy(s_proxy_report_descriptor,s_proxy_pending_desc,
+                   s_proxy_report_length);
+            s_proxy_addr = s_proxy_pending_addr;
+            s_proxy_iface = s_proxy_pending_iface;
+            s_proxy_ids = proxy_report_ids(s_proxy_report_descriptor,
+                                            s_proxy_report_length);
+        }
+        s_proxy_pending = false;
+        updated = true;
+    }
+    taskEXIT_CRITICAL(&s_proxy_lock);
+    if (updated) {
+        s_proxy_configuration[TUD_CONFIG_DESC_LEN+7] = (uint8_t)s_proxy_report_length;
+        s_proxy_configuration[TUD_CONFIG_DESC_LEN+8] = (uint8_t)(s_proxy_report_length >> 8);
+        if (s_proxy_reports) xQueueReset(s_proxy_reports);
+    }
+}
+#endif
 static const uint8_t *passthrough_report_descriptor(void)
 {
+#if CONFIG_APP_USB_PROXY
+    if (s_proxy_active && s_proxy_report_length) return s_proxy_report_descriptor;
+#endif
     return s_passthrough_hid_report_desc;
 }
 
@@ -694,6 +830,9 @@ static esp_err_t install_identity(bool passthrough)
 {
 #if CONFIG_APP_USB_PASSTHROUGH
     s_descriptor_passthrough = passthrough;
+#if CONFIG_APP_USB_PROXY
+    s_proxy_active = passthrough && s_proxy_requested && s_proxy_report_length != 0;
+#endif
 #else
     (void)passthrough;
 #endif
@@ -704,7 +843,13 @@ static esp_err_t install_identity(bool passthrough)
         .string_descriptor_count =
             passthrough ? (int)(sizeof(s_hid_strings) / sizeof(s_hid_strings[0]))
                         : (int)(sizeof(s_strings) / sizeof(s_strings[0])),
-        .configuration_descriptor = passthrough ? s_hid_config_desc : s_config_desc,
+        .configuration_descriptor = passthrough
+#if CONFIG_APP_USB_PROXY
+                                 ? (s_proxy_active ? s_proxy_configuration : s_hid_config_desc)
+#else
+                                 ? s_hid_config_desc
+#endif
+                                 : s_config_desc,
 #else
         .device_descriptor = &s_device_desc,
         .string_descriptor = s_strings,
@@ -721,9 +866,21 @@ static esp_err_t install_identity(bool passthrough)
 
 bool usb_pad_service_mode(void)
 {
+#if CONFIG_APP_USB_PROXY
+    const bool pending = s_proxy_pending;
+    const bool desired = s_want_passthrough && s_proxy_requested &&
+                         (s_proxy_report_length != 0 || pending);
+    if (s_want_passthrough == s_passthrough &&
+        (!s_passthrough || s_proxy_active == desired) &&
+        !(s_proxy_active && pending)) {
+        if (pending && !s_proxy_active) proxy_install_pending();
+        return s_passthrough;
+    }
+#else
     if (s_want_passthrough == s_passthrough) {
         return s_passthrough;
     }
+#endif
 
     const bool target = s_want_passthrough;
     ESP_LOGI(TAG, "switching USB identity to %s", target ? "passthrough (HID)" : "gamepad (XInput)");
@@ -744,6 +901,9 @@ bool usb_pad_service_mode(void)
 
     s_mounted = false;
     s_last_report_valid = false;
+#if CONFIG_APP_USB_PROXY
+    if (s_proxy_pending) proxy_install_pending();
+#endif
     err = install_identity(target);
     if (err != ESP_OK) {
         /*
@@ -773,6 +933,12 @@ bool usb_pad_service_mode(void)
 bool usb_pad_send_passthrough(const hid_input_state_t *state)
 {
     if (!state) return false;
+#if CONFIG_APP_USB_PROXY
+    if (s_proxy_active) {
+        proxy_flush_one();
+        return tud_mounted();
+    }
+#endif
     /* Mouse motion is relative and additive; held keys and buttons are ordered
      * absolute transitions. Do not merge those two fundamentally different types. */
     s_pt_dx = input_accum_saturating_add(s_pt_dx, state->mouse_dx);
@@ -901,6 +1067,10 @@ void usb_pad_get_stats(usb_pad_stats_t *out)
 
 esp_err_t usb_pad_start(void)
 {
+#if CONFIG_APP_USB_PROXY
+    s_proxy_reports = xQueueCreate(8, sizeof(proxy_hid_report_t));
+    if (!s_proxy_reports) return ESP_ERR_NO_MEM;
+#endif
     esp_err_t err = install_identity(false);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "tinyusb_driver_install failed: %s", esp_err_to_name(err));

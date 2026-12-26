@@ -16,6 +16,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "gamepad_state.h"
@@ -90,6 +91,17 @@ bool usb_pad_service_mode(void);
  */
 bool usb_pad_send_passthrough(const hid_input_state_t *state);
 
+#if CONFIG_APP_USB_PROXY
+void usb_pad_proxy_request(bool enable);
+bool usb_pad_proxy_available(void);
+bool usb_pad_proxy_active(void);
+uint32_t usb_pad_proxy_drops(void);
+bool usb_pad_proxy_descriptor_received(uint8_t address, uint8_t iface,
+                                       const uint8_t *data, uint16_t length);
+void usb_pad_proxy_detached(uint8_t address, uint8_t iface);
+bool usb_pad_proxy_raw_input(uint8_t address, uint8_t iface,
+                             const uint8_t *data, uint8_t length);
+#endif
 #endif /* CONFIG_APP_USB_PASSTHROUGH */
 
 #ifdef __cplusplus

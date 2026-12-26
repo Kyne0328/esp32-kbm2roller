@@ -33,6 +33,9 @@ endif()
 
 if(CONFIG_APP_USB_PAD)
     list(APPEND srcs "usb_pad.c" "xinput_report.c" "input_trace.c" "input_trace_esp.c")
+    if(CONFIG_APP_USB_PROXY)
+        list(APPEND srcs "hid_descriptor_validate.c")
+    endif()
     # The shared input_state component already includes the native transition FIFO.
     list(APPEND reqs espressif__esp_tinyusb)
 endif()
