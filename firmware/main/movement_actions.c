@@ -133,9 +133,10 @@ void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
         deactivate(engine);
 
     if (engine->active == MOVEMENT_ACTION_NONE) {
-        if (is_held_action(requested) ||
-            (requested == MOVEMENT_ACTION_SUPERGLIDE && (rising & MASK_SUPER)) ||
-            (requested == MOVEMENT_ACTION_MANTLE_JUMP && (rising & MASK_MANTLE)))
+        /* Every activation requires a fresh physical key edge.
+         * In particular, holding F6 past the configured duration must not
+         * start an unintended second tap-strafe sequence. */
+        if (requested != MOVEMENT_ACTION_NONE && (rising & mask))
             activate(engine, requested, now_us);
     }
 
