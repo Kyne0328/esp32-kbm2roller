@@ -19,7 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
-#if CONFIG_APP_OTA_DELIVERY
+#if CONFIG_APP_OTA_DELIVERY || CONFIG_APP_OTA_LINK_RX
 #include "ota_ble.h"
 #endif
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
@@ -239,7 +239,7 @@ void app_main(void)
     ESP_LOGW(TAG, "pad selftest enabled - input mapping is INACTIVE");
 #endif
 
-#if CONFIG_APP_OTA_DELIVERY
+#if CONFIG_APP_OTA_DELIVERY || CONFIG_APP_OTA_LINK_RX
     ESP_ERROR_CHECK(ota_ble_init());
 #endif
 #if CONFIG_APP_BLE_CONFIG

@@ -18,7 +18,7 @@ command -v idf.py >/dev/null 2>&1 || {
 
 variant="${1:-}"
 if [[ -z "$variant" ]]; then
-  echo "usage: $0 <c3|s3|c6|h2|s3input|s3pad|s3inputbc|s3padbc|s3padota>" >&2
+  echo "usage: $0 <c3|s3|c6|h2|s3input|s3pad|s3inputbc|s3padbc|s3padota|s3inputota|s3padota2>" >&2
   exit 2
 fi
 
@@ -32,6 +32,8 @@ case "$variant" in
   s3inputbc) target=esp32s3; defaults="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.s3input;sdkconfig.defaults.s3inputbc" ;;
   s3padbc) target=esp32s3; defaults="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.s3pad;sdkconfig.defaults.s3padbc" ;;
   s3padota) target=esp32s3; defaults="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.s3pad;sdkconfig.defaults.s3padota" ;;
+  s3inputota) target=esp32s3; defaults="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.s3input;sdkconfig.defaults.s3inputbc;sdkconfig.defaults.s3inputota" ;;
+  s3padota2) target=esp32s3; defaults="sdkconfig.defaults;sdkconfig.defaults.esp32s3;sdkconfig.defaults.s3pad;sdkconfig.defaults.s3padbc;sdkconfig.defaults.s3padota;sdkconfig.defaults.s3padota2" ;;
   *) echo "unknown variant: $variant" >&2; exit 2 ;;
 esac
 

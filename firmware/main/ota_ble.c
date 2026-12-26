@@ -92,7 +92,7 @@ esp_err_t ota_ble_control(const uint8_t packet[OTA_BLE_CONTROL_SIZE])
         const uint32_t size = read32(packet + 2);
         const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
         if (!target || !size || size > target->size ||
-            size < sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t))
+            size < 512)
             return ESP_ERR_INVALID_SIZE;
         if (s_ota.state == 2) return ESP_ERR_INVALID_STATE;
         memset(&s_ota, 0, sizeof(s_ota));
@@ -109,6 +109,9 @@ esp_err_t ota_ble_control(const uint8_t packet[OTA_BLE_CONTROL_SIZE])
         s_ota.state = 1;
         s_ota.last_activity_us = esp_timer_get_time();
         ESP_LOGI(TAG, "physical-confirmed OTA begin, %lu bytes", (unsigned long)size);
+        return ESP_OK;
+    }
+    if (operation == 7) { /* STATUS, no side effects */
         return ESP_OK;
     }
     if (operation == 5) { /* ABORT */

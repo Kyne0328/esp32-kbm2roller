@@ -328,9 +328,27 @@ menu "HID bridge (application configuration)"
             the dual-slot partition layout and bootloader rollback first.
             This is not enabled for the ordinary single-app build.
 
+    config APP_OTA_LINK_RX
+        bool "Receive physically authorized OTA firmware through reverse UART"
+        depends on APP_LINK_SENDER && APP_LINK_BACKCHANNEL && APP_USB_HID_HOST
+        default n
+        help
+            Allows the input-host board to accept bounded firmware chunks over
+            the physically wired two-wire link, only while its own confirmation
+            GPIO is held low at BEGIN. Requires a dual OTA partition layout.
+
+    config APP_OTA_RELAY
+        bool "Relay input-host OTA update from pad BLE to reverse UART"
+        depends on APP_LINK_RECEIVER && APP_LINK_BACKCHANNEL && APP_OTA_DELIVERY
+        default n
+        help
+            Gives the Windows updater explicit targeting of the input-host
+            ESP32, with per-chunk acknowledgment over the forward UART link.
+            Only enabled in the dual-slot pad+input OTA build variants.
+
     config APP_OTA_CONFIRM_GPIO
-        int "GPIO with button held low to authorize starting a BLE firmware update"
-        depends on APP_OTA_DELIVERY
+        int "GPIO held low to authorize a firmware update on this board"
+        depends on APP_OTA_DELIVERY || APP_OTA_LINK_RX
         range 0 18
         default 0
 

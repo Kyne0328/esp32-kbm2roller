@@ -1,0 +1,3 @@
+# Dual-slot OTA relay over two wires, and pad BLE update delivery.
+CONFIG_APP_OTA_RELAY=y
+CONFIG_APP_OTA_CONFIRM_GPIO=0
