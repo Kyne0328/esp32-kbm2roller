@@ -28,14 +28,12 @@ endif()
 # The shared input accumulator is the state source whenever ble_hid_host is not - i.e. in
 # every USB build. ble_hid_host keeps its own copy for historical reasons.
 if(NOT CONFIG_APP_ENABLE_HID_HOST)
-    list(APPEND srcs "input_state.c")
+    list(APPEND srcs "input_state.c" "hid_transition_queue.c")
 endif()
 
 if(CONFIG_APP_USB_PAD)
     list(APPEND srcs "usb_pad.c" "xinput_report.c")
-    if(CONFIG_APP_USB_PASSTHROUGH)
-        list(APPEND srcs "hid_transition_queue.c")
-    endif()
+    # The shared input_state component already includes the native transition FIFO.
     list(APPEND reqs espressif__esp_tinyusb)
 endif()
 

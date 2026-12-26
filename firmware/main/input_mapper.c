@@ -326,6 +326,9 @@ static void mapper_task(void *arg)
     uint32_t send_busy = 0;
     uint32_t mouse_saturated = 0;
     bool profile_hotkey_was_down = false;
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD
+    bool was_native_mode = false;
+#endif
     int64_t wheel_up_until = 0;
     int64_t wheel_down_until = 0;
 #if CONFIG_APP_DEBUG_INPUT_TELEMETRY
@@ -340,7 +343,15 @@ static void mapper_task(void *arg)
         hid_input_state_t in;
         IO_TAKE_STATE(&in);
 
-        if (IO_SERVICE_MODE()) {
+        const bool native_mode = IO_SERVICE_MODE();
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD
+        if (native_mode != was_native_mode) {
+            /* Previous USB identity/session must never inherit old press edges. */
+            input_state_transitions_clear();
+            was_native_mode = native_mode;
+        }
+#endif
+        if (native_mode) {
             input_transition_init(&trigger_l, 0);
             input_transition_init(&trigger_r, 0);
             input_vector_transition_init(&left_stick, 0, 0);
@@ -356,17 +367,44 @@ static void mapper_task(void *arg)
             };
             ble_config_set_telemetry(&telemetry);
 #endif
-#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD
+#if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
             if (usb_pad_is_ready()) {
                 bridge_action_bindings_t map;
-                if (bridge_action_bindings_get_active(&map) == ESP_OK) {
+                if (bridge_action_bindings_get_active(&map) == ESP_OK)
                     movement_actions_set_bindings(&actions, map.enabled != 0,
                                                  map.bindings);
-                    movement_actions_step(&actions, &in, now);
-                }
             } else movement_actions_reset(&actions);
 #endif
+            /* Consume ordered physical press/release edges before sending the
+             * current absolute state. This avoids losing sub-tick transitions
+             * received by UART while the mapper was asleep. */
+            hid_input_state_t edge;
+            unsigned edges = 0;
+            while (edges < 8 && input_state_take_transition(&edge)) {
+                if (edges == 0) {
+                    edge.mouse_dx = in.mouse_dx;
+                    edge.mouse_dy = in.mouse_dy;
+                    edge.mouse_wheel = in.mouse_wheel;
+                }
+#if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+                if (usb_pad_is_ready()) movement_actions_step(&actions, &edge, now);
+#endif
+                IO_PASSTHROUGH_SEND(&edge);
+                ++edges;
+            }
+            if (!edges || !input_state_transitions_pending()) {
+                if (edges) {
+                    in.mouse_dx = in.mouse_dy = in.mouse_wheel = 0;
+                }
+#if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+                if (usb_pad_is_ready()) movement_actions_step(&actions, &in, now);
+#endif
+                IO_PASSTHROUGH_SEND(&in);
+            }
+#else
             IO_PASSTHROUGH_SEND(&in);
+#endif
             continue;
         }
 

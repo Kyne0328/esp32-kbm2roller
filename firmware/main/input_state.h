@@ -75,3 +75,10 @@ void input_state_set_mouse_present(bool present);
 #ifdef __cplusplus
 }
 #endif
+
+/* Native HID ordered absolute input events. XInput continues to use the
+ * latest-state accumulator; events are not replayed across USB mode changes. */
+bool input_state_take_transition(hid_input_state_t *out);
+bool input_state_transitions_pending(void);
+void input_state_transitions_clear(void);
+uint32_t input_state_transition_overflows(void);
