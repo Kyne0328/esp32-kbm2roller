@@ -77,3 +77,34 @@ manufacturer-specific drivers, and other vendor class requests are not
 supported. Two physically tested HID interfaces do not establish Medius-level
 feature parity. The supported report IDs, physical endpoint limits, operating
 systems, and fail-closed recovery still need hardware verification.
+
+## Attached peripheral VID/PID and USB string compatibility (opt-in)
+
+The optional physical identity capability captures **VID, PID, manufacturer,
+product and serial** from the **actual device connected to the USB input host**.
+The ESP-IDF HID host provides that information at enumeration. String fields
+are preserved if they are printable ASCII, up to 31 characters; otherwise
+the feature remains unavailable and generic bridge identity is retained.
+
+After normal report-descriptor snapshots, each physical interface sends a
+separate versioned identity snapshot through the CRC-checked and acknowledged
+UART transport. The pad checks that every active proxied HID interface comes
+from the same physical USB address, VID/PID and matching strings. The identity
+is **not** user-editable and cannot be supplied by a profile JSON or BLE packet.
+
+Enable **Use connected peripheral identity** on the Windows Native HID page.
+This is a **session-only, encrypted BLE opt-in**. The USB output re-enumerates
+using the connected peripheral's VID/PID and available strings in native
+proxy mode. If the attached devices disagree, identity data is unavailable,
+or the proxy fails, the USB output falls back to ESP32-KK's own identity.
+Cyclone 2 XInput mode is unchanged.
+
+**Compatibility limitations:** The output is still one/two generic Full-Speed
+HID interfaces and does not copy the original `bcdDevice`, every physical
+configuration, interface number, polling interval, optional HID OUT endpoint,
+vendor-specific USB requests, Microsoft OS descriptors, or manufacturer drivers.
+Manufacturer software that uses standard HID Input/Output/Feature reports
+may work; software requiring custom vendor control transfers, bulk interfaces,
+or exact composite topology will not be fully compatible. Copying a VID/PID
+alone is not a substitute for the device's USB protocol. The behavior requires
+verification with the actual user's peripheral and Windows software.

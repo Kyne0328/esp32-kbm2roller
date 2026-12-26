@@ -47,6 +47,7 @@
     timelineStatus: null,
     timelinePending: false,
     proxyStatus: null,
+    identityStatus: null,
     otaStatus: null,
     otaUploading: false,
     hydrating: false,
@@ -476,6 +477,7 @@
       state.traceStatus = null;
       state.timelineStatus = null;
       state.proxyStatus = null;
+      state.identityStatus = null;
       state.otaStatus = null;
       renderTraceStatus();
       renderTimeline();
@@ -1077,12 +1079,42 @@
     $("native-proxy-descriptor").textContent = p?.available
       ? String(p.descriptor_length) + " bytes" : "—";
     $("native-proxy-drops").textContent = p ? p.dropped_reports.toLocaleString() : "—";
+    const id = state.identityStatus;
+    const canEnable = Boolean(state.connected && id && id.eligible);
+    const toggle = $("native-physical-identity");
+    toggle.disabled = !canEnable && !(state.connected && id?.requested);
+    toggle.checked = Boolean(id?.requested);
+    const vidpid = id?.eligible
+      ? [id.vid, id.pid].map(n => n.toString(16).toUpperCase().padStart(4, "0")).join(":")
+      : "—";
+    $("native-identity-vidpid").textContent = vidpid;
+    $("native-identity-state").textContent = id?.active
+      ? "Attached peripheral VID/PID active"
+      : id?.requested ? "Requested; waiting for native USB" : "Bridge HID";
+    $("native-identity-support").textContent = !state.connected
+      ? "Connect to check physical HID compatibility."
+      : !id ? "The connected firmware lacks attached-device identity support."
+      : !id.eligible
+      ? "No single matching physical HID device found. Connect one compatible device with one or two HID interfaces."
+      : "Detected on physical USB host address " + id.source_address +
+        " · " + id.interface_count + " compatible HID interface(s)" +
+        (id.has_product ? " · product string available" : " · no product string") +
+        ". Only HID functions are forwarded.";
   }
   async function refreshNativeProxy() {
-    if (!state.connected) { state.proxyStatus = null; renderNativeProxy(); return; }
-    try { state.proxyStatus = await invoke("read_native_proxy_status"); }
+    if (!state.connected) {
+      state.proxyStatus = null;
+      state.identityStatus = null;
+      renderNativeProxy();
+      return;
+    }
+    try {
+      state.proxyStatus = await invoke("read_native_proxy_status");
+      state.identityStatus = await invoke("read_physical_identity_status");
+    }
     catch (error) {
       state.proxyStatus = null;
+      state.identityStatus = null;
       showToast("Native proxy status read failed: " + errorMessage(error), true);
     }
     renderNativeProxy();
@@ -1099,6 +1131,22 @@
         showToast("Native backend changed. Save to device to persist.");
       } catch (error) {
         state.proxyStatus = previous;
+        showToast(errorMessage(error), true);
+      }
+      renderNativeProxy();
+    });
+    $("native-physical-identity").addEventListener("change", async () => {
+      const previous = state.identityStatus;
+      if (!previous) return;
+      const enabled = $("native-physical-identity").checked;
+      $("native-physical-identity").disabled = true;
+      try {
+        state.identityStatus = await invoke("set_physical_identity", { enabled });
+        showToast(enabled
+          ? "Physical HID identity selected; USB will re-enumerate in native proxy mode."
+          : "Bridge USB identity restored after re-enumeration.");
+      } catch (error) {
+        state.identityStatus = previous;
         showToast(errorMessage(error), true);
       }
       renderNativeProxy();

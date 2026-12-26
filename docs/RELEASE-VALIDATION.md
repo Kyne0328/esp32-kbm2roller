@@ -78,3 +78,13 @@ synchronized physical-host-to-Windows latency measurements, and full
 hardware-based compatibility, backpressure, recovery and OTA testing.
 Bounded HID GET_REPORT and two-HID forwarding compile but cannot establish
 physical feature compatibility or end-to-end timing until tested on boards.
+
+## Original HID peripheral identity (software feature, hardware gate open)
+
+The source-verified original-HID identity path is optional, and is only offered
+when the selected proxied HID interfaces belong to one physical USB device.
+Its device-side metadata codec has native tests and malformed-identity guards.
+The Windows client can opt in over encrypted BLE and inspect VID/PID eligibility.
+It is **not** arbitrary vendor USB device cloning and does not claim that
+vendor software recognizes every peripheral. Actual drivers, physical report
+transactions and USB descriptor enumeration remain release acceptance tests.

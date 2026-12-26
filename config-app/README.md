@@ -77,3 +77,13 @@ two-interface HID proxy availability where matching optional two-wire firmware
 is flashed on both ESP32-S3 devices. Standard Feature/Output class GET_REPORT
 forwards to the real physical interface with a bounded 180-ms timeout;
 arbitrary vendor USB configurations remain unsupported.
+
+## Physical peripheral identity
+
+The Native HID page has a separate encrypted BLE toggle for adopting the
+VID/PID and USB string names of the physically connected and eligible HID
+device, only while raw HID proxy mode is used. The identity is not arbitrary
+or user-editable, and is not persisted across reboot. Generic passthrough and
+Cyclone 2 modes are unaffected. This increases the likelihood that manufacturer
+software using standard HID reports can discover the device; it does not
+reproduce non-HID endpoints or proprietary USB control paths.

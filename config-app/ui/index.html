@@ -233,7 +233,7 @@
       <section id="view-native" class="view" aria-labelledby="native-title">
         <div class="view-heading"><div><p class="eyebrow">Distinct USB output identity</p>
           <h2 id="native-title">Native keyboard &amp; mouse</h2>
-          <p>Generic native HID merges physical keyboard and mouse inputs. The optional proxy presents a single compatible physical HID report descriptor and unmodified reports.</p>
+          <p>Generic native HID merges physical keyboard and mouse inputs. The optional proxy forwards up to two compatible physical HID interfaces, with original attached-device identity available as a separate opt-in.</p>
         </div></div>
         <article class="panel">
           <div class="panel-heading"><div><span class="panel-kicker">Advanced two-wire build</span><h3>Native HID output backend</h3></div></div>
@@ -252,6 +252,23 @@
           </dl>
           <p class="field-hint">Requires matching two-wire proxy firmware on both ESP32-S3 boards. Supports a maximum of two compatible Full-Speed HID interfaces with bounded report descriptors; USB identity changes require re-enumeration. Vendor-specific interfaces, arbitrary USB configurations and bulk/isochronous endpoints remain unsupported.</p>
           <button id="native-refresh" class="button button-secondary" type="button" disabled>Refresh status</button>
+        </article>
+        <article class="panel" aria-labelledby="physical-identity-title">
+          <div class="panel-heading"><div>
+            <span class="panel-kicker">Optional · Single connected USB HID device</span>
+            <h3 id="physical-identity-title">Manufacturer-software compatibility</h3>
+            <p>Present the actual attached peripheral's VID/PID and USB names instead of ESP32-KK's generic HID identity, while retaining the bounded HID report proxy.</p>
+          </div></div>
+          <label class="control-row" for="native-physical-identity">
+            <span><strong>Use connected peripheral identity</strong><small>Opt in for this session; switching re-enumerates USB</small></span>
+            <input id="native-physical-identity" type="checkbox" disabled />
+          </label>
+          <p id="native-identity-support" role="status" class="field-hint">Connect to check whether the attached physical HID identity is available.</p>
+          <dl class="native-proxy-metrics">
+            <div><dt>Detected USB VID/PID</dt><dd id="native-identity-vidpid">—</dd></div>
+            <div><dt>Identity on Windows</dt><dd id="native-identity-state">Bridge HID</dd></div>
+          </dl>
+          <p class="field-hint">This uses only identity data captured from the plugged-in HID device. It does not copy arbitrary USB configurations, vendor control transfers, high-speed endpoints, or third-party drivers. Manufacturer software may still require unsupported functions. Two unrelated USB devices cannot be combined under one copied identity.</p>
         </article>
         <article class="panel">
           <div class="panel-heading"><div>
