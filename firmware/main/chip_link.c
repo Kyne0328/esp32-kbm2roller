@@ -65,6 +65,7 @@ static const char *TAG = "link";
 #define LINK_TYPE_PROXY_SET_REPORT 0x33 /* pad -> host HID output/feature control  */
 #define LINK_TYPE_PROXY_RAW 0x44 /* host -> pad raw HID report chunks           */
 #define LINK_TYPE_PROXY_GET_REPLY 0x46 /* host -> pad bounded GET_REPORT data */
+#define LINK_TYPE_PROXY_FAULT 0x47 /* host -> pad force raw-HID release/re-enumerate */
 #if CONFIG_APP_OTA_LINK_RX || CONFIG_APP_OTA_RELAY
 #define LINK_TYPE_OTA_CTRL 0x50 /* pad -> input, 20-byte OTA control          */
 #define LINK_TYPE_OTA_DATA 0x51 /* pad -> input, offset + up to 16 bytes      */
@@ -197,6 +198,11 @@ static uint8_t s_proxy_stage_buf[LINK_PROXY_CAPACITY];
 static link_proxy_tx_t s_proxy_tx;
 static uint8_t s_proxy_next_token;
 static uint8_t s_proxy_next_raw_token;
+static volatile bool s_proxy_fail_safe;
+void chip_link_proxy_fail_safe(void)
+{
+    s_proxy_fail_safe = true;
+}
 static volatile bool s_proxy_ack_pending;
 static volatile uint8_t s_proxy_ack_token, s_proxy_ack_code;
 static portMUX_TYPE s_proxy_descriptor_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -256,6 +262,7 @@ bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
     memcpy(event.raw.data, data, len);
     if (xQueueSend(s_tx_queue, &event, 0) != pdTRUE) {
         ++s_dropped;
+        chip_link_proxy_fail_safe();
         return false;
     }
     return true;
@@ -465,6 +472,9 @@ static void sender_task(void *arg)
 {
     (void)arg;
     int64_t last_keepalive_us = 0;
+#if CONFIG_APP_USB_PROXY
+    int64_t last_proxy_fault_us = 0;
+#endif
 #if CONFIG_APP_USB_HID_HOST
     int64_t last_host_stats_us = 0;
 #endif
@@ -475,6 +485,16 @@ static void sender_task(void *arg)
 #endif
 
     for (;;) {
+#if CONFIG_APP_USB_PROXY
+        if (s_proxy_fail_safe) {
+            const int64_t current = esp_timer_get_time();
+            if (current - last_proxy_fault_us >= 250000) {
+                last_proxy_fault_us = current;
+                const uint8_t reason = 1; /* source report lost */
+                (void)frame_send(LINK_TYPE_PROXY_FAULT, &reason, sizeof(reason));
+            }
+        }
+#endif
         link_evt_t evt;
         /* Wake either on an event or on the keepalive deadline, whichever comes first. */
         if (xQueueReceive(s_tx_queue, &evt,
@@ -1109,6 +1129,12 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
         }
         break;
     }
+    case LINK_TYPE_PROXY_FAULT:
+        if (len != 1 || p[0] != 1) return;
+        mark_valid_frame(seq);
+        /* A dropped source key-up would leave the PC believing a key is held. */
+        usb_pad_proxy_request(false);
+        break;
     case LINK_TYPE_PROXY_GET_REPLY: {
         if (len < 5 || p[4] != len - 5 || p[2] > 64 ||
             (unsigned)p[3] + p[4] > p[2]) return;

@@ -134,4 +134,6 @@ bool chip_link_proxy_send_get_report(uint8_t token, uint8_t address, uint8_t ifa
                                     uint8_t report_type, uint8_t id, uint8_t max_length);
 bool chip_link_proxy_submit_get_reply(uint8_t token, uint8_t result,
                                       const uint8_t *data, uint8_t length);
+/* Notify the pad that an input report or release may have been lost. */
+void chip_link_proxy_fail_safe(void);
 #endif

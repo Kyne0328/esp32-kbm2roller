@@ -540,9 +540,12 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
             chip_link_mode_is_passthrough()) {
             /* Raw report data, before keyboard/mouse normalization.
              * Explicitly limited to a Full-Speed HID interrupt packet. */
-            if (len <= 64)
-                (void)chip_link_proxy_submit_raw(params.addr, params.iface_num,
-                                                 data, (uint8_t)len);
+            if (len > 64 || !chip_link_proxy_submit_raw(
+                    params.addr, params.iface_num, data, (uint8_t)len)) {
+                chip_link_proxy_fail_safe();
+                ESP_LOGE(TAG, "raw proxy report lost addr=%u iface=%u len=%u; forcing fallback",
+                         params.addr, params.iface_num, (unsigned)len);
+            }
         }
 #endif
         bool decoded = false;
