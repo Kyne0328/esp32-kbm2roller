@@ -10,7 +10,6 @@
 #include "chip_link.h"
 #if CONFIG_APP_USB_PROXY
 #include "link_proxy_get.h"
-#include "freertos/semphr.h"
 #endif
 
 #include <string.h>
@@ -19,6 +18,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if CONFIG_APP_USB_PROXY
+#include "freertos/semphr.h"
+#endif
 #include "sdkconfig.h"
 
 #include "tinyusb.h"
