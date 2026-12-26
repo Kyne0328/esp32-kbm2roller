@@ -19,6 +19,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#include "esp_ota_ops.h"
+#endif
 #include "sdkconfig.h"
 
 #include "ble_stack.h"
@@ -63,6 +66,19 @@
 #endif
 
 static const char *TAG = "bridge";
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+static bool s_pending_image;
+static void note_pending_image(void)
+{
+    const esp_partition_t *partition = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (partition && esp_ota_get_state_partition(partition, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        s_pending_image = true;
+        ESP_LOGW(TAG, "OTA boot verification pending");
+    }
+}
+#endif
 
 #if CONFIG_APP_ENABLE_GAMEPAD && CONFIG_APP_USB_PAD
 #error "Select exactly one pad transport: BLE gamepad or USB XInput pad"
@@ -163,6 +179,9 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
 
     log_boot_banner();
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    note_pending_image();
+#endif
 
     /*
      * The order is forced by ble_hs_cfg being global and esp_hidh_init() overwriting it.
@@ -272,6 +291,17 @@ void app_main(void)
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         tick += 5;
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+        if (s_pending_image && tick >= 15) {
+            const esp_err_t confirm = esp_ota_mark_app_valid_cancel_rollback();
+            if (confirm == ESP_OK) {
+                s_pending_image = false;
+                ESP_LOGI(TAG, "OTA image confirmed after repeated healthy heartbeats");
+            } else {
+                ESP_LOGE(TAG, "OTA confirmation failed: %s", esp_err_to_name(confirm));
+            }
+        }
+#endif
 
 #if CONFIG_APP_ENABLE_GAMEPAD
         const char *pad = ble_gamepad_is_ready() ? "ready" : "no PC";
