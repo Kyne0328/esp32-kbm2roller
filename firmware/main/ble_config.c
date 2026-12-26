@@ -72,6 +72,9 @@ static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
+static ble_uuid128_t s_native_proxy_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x10, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_trace_control_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0e, 0x14, 0x64, 0xf3);
@@ -816,6 +819,32 @@ static int trace_record_access(uint16_t conn_handle, uint16_t attr_handle,
 }
 #endif
 
+
+#if CONFIG_APP_USB_PROXY
+static int native_proxy_access(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t status[12];
+        usb_pad_proxy_status(status);
+        return append_flat(ctxt->om, status, sizeof(status));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t packet[2];
+        int rc = copy_write(ctxt, packet, sizeof(packet));
+        if (rc) return rc;
+        if (packet[0] != 1 || packet[1] > 1)
+            return BLE_ATT_ERR_UNLIKELY;
+        bridge_profile_set_native_proxy_enabled(packet[1] != 0);
+        usb_pad_proxy_request(packet[1] != 0);
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+#endif
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -872,6 +901,14 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = host_diag_access,
                 .flags = BLE_GATT_CHR_F_READ,
             },
+#if CONFIG_APP_USB_PROXY
+            {
+                .uuid = &s_native_proxy_uuid.u,
+                .access_cb = native_proxy_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
+#endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
             {
                 .uuid = &s_transition_diag_uuid.u,

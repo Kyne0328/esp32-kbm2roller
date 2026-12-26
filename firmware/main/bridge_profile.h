@@ -109,6 +109,10 @@ esp_err_t bridge_profile_cycle(void);
 /* Persist all profile values and the selected profile to NVS. */
 esp_err_t bridge_profiles_save(void);
 
+/* Global native-HID backend preference; pending until Save to device. */
+bool bridge_profile_native_proxy_enabled(void);
+void bridge_profile_set_native_proxy_enabled(bool enabled);
+
 /* Per-profile binding updates are live; Save to device persists them to NVS. */
 esp_err_t bridge_action_bindings_get(uint8_t index, bridge_action_bindings_t *out);
 esp_err_t bridge_action_bindings_get_active(bridge_action_bindings_t *out);

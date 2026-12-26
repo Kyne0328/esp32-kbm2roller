@@ -1,4 +1,7 @@
 #include "bridge_profile.h"
+#if CONFIG_APP_USB_PROXY
+#include "usb_pad.h"
+#endif
 
 #include <string.h>
 #include <stddef.h>
@@ -143,6 +146,27 @@ static action_timing_store_t s_action_timings;
 static uint8_t s_active;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
+
+
+#if CONFIG_APP_USB_PROXY
+static bool s_native_proxy_enabled;
+bool bridge_profile_native_proxy_enabled(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    const bool enabled = s_native_proxy_enabled;
+    taskEXIT_CRITICAL(&s_mux);
+    return enabled;
+}
+void bridge_profile_set_native_proxy_enabled(bool enabled)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_native_proxy_enabled = enabled;
+    taskEXIT_CRITICAL(&s_mux);
+}
+#else
+bool bridge_profile_native_proxy_enabled(void) { return false; }
+void bridge_profile_set_native_proxy_enabled(bool enabled) { (void)enabled; }
+#endif
 
 static bridge_action_bindings_t action_defaults(void)
 {
@@ -530,12 +554,18 @@ esp_err_t bridge_profiles_save(void)
     action_store_t action_snapshot;
     action_timing_store_t timing_snapshot;
     uint8_t active;
+#if CONFIG_APP_USB_PROXY
+    bool proxy_enabled;
+#endif
 
     taskENTER_CRITICAL(&s_mux);
     snapshot = s_store;
     action_snapshot = s_actions;
     timing_snapshot = s_action_timings;
     active = s_active;
+#if CONFIG_APP_USB_PROXY
+    proxy_enabled = s_native_proxy_enabled;
+#endif
     taskEXIT_CRITICAL(&s_mux);
 
     nvs_handle_t h;
@@ -552,6 +582,10 @@ esp_err_t bridge_profiles_save(void)
         err = nvs_set_blob(h, NVS_ACTION_TIMING, &timing_snapshot,
                            sizeof(timing_snapshot));
     }
+#if CONFIG_APP_USB_PROXY
+    if (err == ESP_OK)
+        err = nvs_set_u8(h, "native_proxy", proxy_enabled ? 1 : 0);
+#endif
     if (err == ESP_OK) {
         err = nvs_set_u8(h, "active", active);
     }
@@ -593,6 +627,14 @@ esp_err_t bridge_profiles_init(void)
         s_action_timings = saved_timings;
         taskEXIT_CRITICAL(&s_mux);
     }
+
+#if CONFIG_APP_USB_PROXY
+    uint8_t enabled = 0;
+    if (nvs_get_u8(h, "native_proxy", &enabled) == ESP_OK && enabled <= 1) {
+        bridge_profile_set_native_proxy_enabled(enabled != 0);
+        usb_pad_proxy_request(enabled != 0);
+    }
+#endif
 
     profile_store_t candidate;
     size_t size = sizeof(candidate);

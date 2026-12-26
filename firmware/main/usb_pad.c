@@ -671,6 +671,22 @@ void usb_pad_proxy_request(bool enable) { s_proxy_requested = enable; }
 bool usb_pad_proxy_available(void) { return s_proxy_report_length != 0; }
 bool usb_pad_proxy_active(void) { return s_proxy_active; }
 uint32_t usb_pad_proxy_drops(void) { return s_proxy_dropped; }
+void usb_pad_proxy_status(uint8_t output[12])
+{
+    memset(output, 0, 12);
+    output[0] = 1;
+    output[1] = (s_proxy_requested ? 1u : 0u) |
+                (s_proxy_report_length ? 2u : 0u) |
+                (s_proxy_active ? 4u : 0u);
+    output[2] = s_proxy_addr;
+    output[3] = s_proxy_iface;
+    output[4] = (uint8_t)s_proxy_report_length;
+    output[5] = (uint8_t)(s_proxy_report_length >> 8);
+    output[6] = (uint8_t)s_proxy_dropped;
+    output[7] = (uint8_t)(s_proxy_dropped >> 8);
+    output[8] = (uint8_t)(s_proxy_dropped >> 16);
+    output[9] = (uint8_t)(s_proxy_dropped >> 24);
+}
 bool usb_pad_proxy_descriptor_received(uint8_t address, uint8_t iface,
                                        const uint8_t *data, uint16_t length)
 {
