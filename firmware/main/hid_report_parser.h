@@ -47,6 +47,10 @@ typedef struct {
 
 bool hid_report_layout_parse(const uint8_t *desc, size_t len, hid_report_layout_t *out);
 
+/* Boot keyboard: reject short/error-rollover frames without changing held state. */
+bool hid_report_decode_boot_keyboard(const uint8_t *report, size_t len,
+                                     uint8_t *modifiers, uint8_t keys[HID_PARSED_MAX_KEYS]);
+
 bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t *report,
                                 size_t len, uint8_t *modifiers,
                                 uint8_t keys[HID_PARSED_MAX_KEYS]);

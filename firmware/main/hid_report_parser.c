@@ -318,6 +318,28 @@ static bool report_matches(uint8_t report_id, const uint8_t *report, size_t len,
     return true;
 }
 
+/* Do not turn truncated HID frames into fabricated key/button releases. */
+static bool field_fits(const hid_parsed_field_t *field, uint16_t base_bits, size_t report_len)
+{
+    return !field->valid ||
+           (field->bit_size > 0 && field->bit_size <= 32 &&
+            (size_t)base_bits + field->bit_offset + field->bit_size <= report_len * 8u);
+}
+
+bool hid_report_decode_boot_keyboard(const uint8_t *report, size_t len,
+                                     uint8_t *modifiers, uint8_t keys[HID_PARSED_MAX_KEYS])
+{
+    if (!report || len < 8 || !modifiers || !keys) return false;
+    /* HID ErrorRollOver (01), POSTFail (02), ErrorUndefined (03) are not key releases.
+     * Preserve the previous key state until a complete valid report arrives. */
+    for (uint8_t i = 0; i < HID_PARSED_MAX_KEYS; i++) {
+        if (report[i + 2] >= 1 && report[i + 2] <= 3) return false;
+    }
+    *modifiers = report[0];
+    memcpy(keys, report + 2, HID_PARSED_MAX_KEYS);
+    return true;
+}
+
 bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t *report,
                                 size_t len, uint8_t *modifiers,
                                 uint8_t keys[HID_PARSED_MAX_KEYS])
@@ -329,6 +351,18 @@ bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t
         uint16_t base = 0;
         if (!report_matches(k->report_id, report, len, &base)) continue;
 
+        /* Key-array-less layouts (e.g. NKRO bitmaps) are not supported yet.
+         * Never report an empty keyboard for an undecodable packet. */
+        if (!k->key_array_valid || k->key_size == 0 || k->key_size > 16 ||
+            k->key_count == 0 ||
+            (size_t)base + k->key_array_offset +
+                (size_t)k->key_size * k->key_count > len * 8u) {
+            return false;
+        }
+        for (uint8_t m = 0; m < 8; m++) {
+            if (!field_fits(&k->modifiers[m], base, len)) return false;
+        }
+
         uint8_t mods = 0;
         for (uint8_t m = 0; m < 8; m++) {
             if (k->modifiers[m].valid && read_field(report, len, &k->modifiers[m], base)) {
@@ -337,14 +371,14 @@ bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t
         }
 
         uint8_t out_keys[HID_PARSED_MAX_KEYS] = {0};
-        if (k->key_array_valid && k->key_size > 0 && k->key_size <= 16) {
-            for (uint8_t n = 0; n < k->key_count; n++) {
-                uint32_t key = read_bits(report, len,
-                    (uint16_t)(base + k->key_array_offset + (uint16_t)n * k->key_size),
-                    k->key_size);
-                if (key >= 0x01 && key <= 0x03) key = 0;
-                out_keys[n] = (uint8_t)key;
+        for (uint8_t n = 0; n < k->key_count; n++) {
+            uint32_t key = read_bits(report, len,
+                (uint16_t)(base + k->key_array_offset + (uint16_t)n * k->key_size),
+                k->key_size);
+            if ((key >= 0x01 && key <= 0x03) || key > UINT8_MAX) {
+                return false; /* ErrorRollOver or unrepresentable usage: hold old state. */
             }
+            out_keys[n] = (uint8_t)key;
         }
 
         *modifiers = mods;
@@ -365,9 +399,14 @@ bool hid_report_decode_mouse(const hid_report_layout_t *layout, const uint8_t *r
         uint16_t base = 0;
         if (!report_matches(m->report_id, report, len, &base)) continue;
 
+        /* A missing axis/button byte is not a valid zero-delta or button-release report. */
+        if (!field_fits(&m->x, base, len) || !field_fits(&m->y, base, len) ||
+            !field_fits(&m->wheel, base, len)) return false;
+
         uint8_t b = 0;
         bool has_button_field = false;
         for (uint8_t n = 0; n < HID_PARSED_MAX_BUTTONS; n++) {
+            if (!field_fits(&m->buttons[n], base, len)) return false;
             if (m->buttons[n].valid) {
                 has_button_field = true;
                 if (read_field(report, len, &m->buttons[n], base)) {

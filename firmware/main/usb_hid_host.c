@@ -199,24 +199,16 @@ static void publish_keyboard_report(iface_t *iface, uint8_t modifiers,
     }
 }
 
-static void handle_boot_keyboard(iface_t *iface, const uint8_t *data, size_t len)
+static bool handle_boot_keyboard(iface_t *iface, const uint8_t *data, size_t len)
 {
-    if (!iface || len < 8) return;
-
+    if (!iface) return false;
+    uint8_t modifiers = 0;
     uint8_t keys[HID_KEYS_MAX];
-    bool any_real = false;
-    bool was_rollover = false;
-    for (int i = 0; i < HID_KEYS_MAX; i++) {
-        uint8_t k = data[2 + i];
-        if (k >= 0x01 && k <= 0x03) {
-            was_rollover = true;
-            k = 0;
-        }
-        keys[i] = k;
-        any_real |= k != 0;
+    if (!hid_report_decode_boot_keyboard(data, len, &modifiers, keys)) {
+        return false; /* Leave the previous held state untouched on invalid frames. */
     }
-    if (!any_real && data[0] == 0 && was_rollover) return;
-    publish_keyboard_report(iface, data[0], keys);
+    publish_keyboard_report(iface, modifiers, keys);
+    return true;
 }
 
 static void publish_mouse_report(iface_t *iface, uint8_t buttons, int32_t dx, int32_t dy,
@@ -308,8 +300,7 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
         if (iface->use_generic) {
             decoded = handle_generic_report(iface, data, len);
         } else if (params.proto == HID_PROTOCOL_KEYBOARD) {
-            handle_boot_keyboard(iface, data, len);
-            decoded = true;
+            decoded = handle_boot_keyboard(iface, data, len);
         } else if (params.proto == HID_PROTOCOL_MOUSE) {
             handle_boot_mouse(iface, data, len);
             decoded = true;

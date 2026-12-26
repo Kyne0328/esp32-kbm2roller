@@ -3,6 +3,7 @@
 #include "usb_pad.h"
 #include "xinput_report.h"
 #include "gamepad_axis.h"
+#include "input_accumulator.h"
 
 #include <string.h>
 
@@ -753,9 +754,11 @@ static int8_t clamp8(int32_t v)
 bool usb_pad_send_passthrough(const hid_input_state_t *state)
 {
     /* Accumulate first, so nothing is lost while the endpoint is busy. */
-    s_pt_dx += state->mouse_dx;
-    s_pt_dy += state->mouse_dy;
-    s_pt_wheel += state->mouse_wheel;
+    /* The USB host can be busy while physical mouse reports keep arriving.
+     * Saturation is preferable to signed overflow and unintended reversed motion. */
+    s_pt_dx = input_accum_saturating_add(s_pt_dx, state->mouse_dx);
+    s_pt_dy = input_accum_saturating_add(s_pt_dy, state->mouse_dy);
+    s_pt_wheel = input_accum_saturating_add(s_pt_wheel, state->mouse_wheel);
     if (state->mouse_buttons != s_pt_buttons) {
         s_pt_buttons = state->mouse_buttons;
     }

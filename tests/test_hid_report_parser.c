@@ -48,6 +48,38 @@ int main(void)
     assert(dy == -3);
     assert(wheel == 1);
 
+    /* Invalid boot reports must not publish a key release or overwrite the caller. */
+    const uint8_t boot_ok[] = {0x02, 0, 0x1a, 0x07, 0, 0, 0, 0};
+    uint8_t boot_mods = 0, boot_keys[HID_PARSED_MAX_KEYS] = {0};
+    assert(hid_report_decode_boot_keyboard(boot_ok, sizeof(boot_ok),
+                                           &boot_mods, boot_keys));
+    assert(boot_mods == 0x02 && boot_keys[0] == 0x1a && boot_keys[1] == 0x07);
+    const uint8_t boot_rollover[] = {0x00, 0, 0x01, 0x1a, 0, 0, 0, 0};
+    assert(!hid_report_decode_boot_keyboard(boot_rollover, sizeof(boot_rollover),
+                                            &boot_mods, boot_keys));
+    assert(!hid_report_decode_boot_keyboard(boot_ok, 4, &boot_mods, boot_keys));
+    assert(boot_mods == 0x02 && boot_keys[0] == 0x1a && boot_keys[1] == 0x07);
+
+    /* Report-mode keyboard must not zero existing keys on truncated/error frames. */
+    assert(hid_report_layout_parse(keyboard_desc, sizeof(keyboard_desc), &layout));
+    mods = 0x7f;
+    keys[0] = 0x1a;
+    assert(!hid_report_decode_keyboard(&layout, kr, 3, &mods, keys));
+    assert(mods == 0x7f && keys[0] == 0x1a);
+    const uint8_t kr_rollover[] = {0, 0, 0x01, 0x05, 0, 0, 0, 0};
+    assert(!hid_report_decode_keyboard(&layout, kr_rollover,
+                                       sizeof(kr_rollover), &mods, keys));
+    assert(mods == 0x7f && keys[0] == 0x1a);
+
+    /* A truncated mouse report is rejected without fabricating a release. */
+    assert(hid_report_layout_parse(mouse_desc, sizeof(mouse_desc), &layout));
+    buttons = 0x11;
+    dx = 111;
+    dy = 222;
+    wheel = 333;
+    assert(!hid_report_decode_mouse(&layout, mr, 3, &buttons, &dx, &dy, &wheel));
+    assert(buttons == 0x11 && dx == 111 && dy == 222 && wheel == 333);
+
     puts("hid_report_parser tests passed");
     return 0;
 }
