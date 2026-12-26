@@ -24,10 +24,9 @@ The management envelope is versioned and bounded:
 - Wrong versions, IDs, commands, lengths, or CRCs are rejected.
 - No request can inject input or switch USB mode.
 
-This is a **functional compatibility handshake**, not complete bidirectional
-USB descriptor transfer or Medius-protocol compatibility. Frame fragmentation,
-acknowledged transfers, USB control forwarding, and real hardware loopback
-remain separately required before claiming transparent USB proxy support.
+The handshake is independent of the optional, implemented HID report proxy
+described below. It is **not** Medius-protocol compatibility. Physical UART
+loopback, USB enumeration and recovery validation remain outstanding.
 
 ## Standard keyboard LED output forwarding
 
@@ -46,14 +45,35 @@ constitute arbitrary feature-report or vendor-specific USB control proxying.
 
 The optional `s3padota2` ↔ `s3inputota` pair sends OTA commands as reverse UART type 0x50 and bounded data chunks as type 0x51. The input board sends a correlated success/error acknowledgment and 20-byte image-update status over the ordinary forward UART as type 0x52. Each desktop BLE write waits for the matching UART acknowledgement. Target selection is explicit, and both boards require their own physical confirmation button when their firmware is updated.
 
-## Report-protocol Output and Feature SET_REPORT
+## Optional two-interface report proxy
 
-The generic one-interface HID proxy now forwards standard HID Output and Feature SET_REPORT data (up to 64 bytes) from TinyUSB callbacks to the selected physical source through bounded reverse UART fragments. The input-host firmware reassembles them and uses the HID host class Set_Report API from a separate worker task; TinyUSB callbacks do not wait for control requests. The source address, interface, transaction token, report ID, type and fragment offset must match. Missing fragments are discarded rather than applied to the wrong peripheral.
+The `s3inputbc` physical USB host now selects up to **two compatible Full-Speed
+HID interfaces**. Validated report descriptors (up to 1024 bytes each) are
+forwarded over the acknowledged UART snapshot transport. A four-object FIFO
+preserves descriptor and detach order; the `s3padbc` publishes a distinct USB
+HID interface and IN endpoint for each accepted source. Topology changes require
+USB re-enumeration. The bridge retains its own VID/PID.
 
-The Windows HID GET_REPORT control path still requires a future asynchronous USB-control class driver for transparent vendor-feature parity; TinyUSB's standard synchronous callback cannot simply block waiting on inter-chip UART. Thus the proxy supports standard HID report maps with bounded input and output, but does not guarantee arbitrary vendor USB driver compatibility.
+Raw physical Input reports up to 64 bytes are forwarded to the corresponding
+TinyUSB instance. Standard Output and Feature SET_REPORT (up to 64 bytes) travels
+back to the physical source using bounded UART fragments and an independent
+physical-host control task. Missing or invalid fragments are rejected.
 
-## Standard HID GET_REPORT (Input) cache
+Feature/Output GET_REPORT uses a correlated reverse UART request and bounded
+physical class Get_Report call. Each reply carries a token, response status,
+total length, fragment offset and bytes. The device replies with real physical
+bytes or no data after a failed request or **180 ms** timeout; it never fabricates
+vendor feature responses. Input GET_REPORT instead uses the latest accepted
+report per HID instance/ID, retained in a bounded eight-entry cache.
 
-The native HID proxy retains a bounded cache of the eight most recently used physical Input report IDs that have been successfully queued to TinyUSB. Standard synchronous Windows HID GET_REPORT(Input) requests can return the latest cached report immediately. An unknown report ID or non-Input request is rejected rather than fabricating a value. The cache is cleared when the physical descriptor changes or detaches.
+If a raw source report cannot be forwarded (host queue exhaustion, oversized
+input, pad queue overflow), a fault frame forces generic-HID USB
+re-enumeration. A silent/lost input board also forces that fallback. Those
+are fail-closed precautions, not proof of loss-free transport.
 
-Feature GET_REPORT remains unsupported: forwarding a synchronous control request to the physically connected peripheral would require a redesigned asynchronous USB control transfer path; responding with a stale or fabricated vendor feature report is unsafe. Thus the proxy is a functional **single standard HID interface** backend but is **not** arbitrary transparent peripheral emulation.
+This is **bounded HID class forwarding**, not arbitrary USB duplication.
+Non-HID functions, alternate configurations, bulk and isochronous endpoints,
+manufacturer-specific drivers, and other vendor class requests are not
+supported. Two physically tested HID interfaces do not establish Medius-level
+feature parity. The supported report IDs, physical endpoint limits, operating
+systems, and fail-closed recovery still need hardware verification.

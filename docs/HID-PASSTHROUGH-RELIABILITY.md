@@ -31,10 +31,13 @@ The current split remains USB host (s3input) -> 921600-baud CRC-protected UART -
 device (s3pad). Native HID and XInput are separate output identities and mode changes
 re-enumerate the USB device. Firmware configuration stays on the BLE link.
 
-Not implemented: a Medius-compatible external injection API, dynamic peripheral descriptor and
-feature-report proxying, USB-serial control port, native per-device HID report forwarding, or
-game-specific automated strafing/recoil sequences. Those would require separate architecture,
-security and hardware validation rather than a drop-in firmware flash.
+The optional two-wire proxy now forwards up to two bounded physical HID
+report interfaces, including raw input and standard Output/Feature
+SET_REPORT and GET_REPORT. This is separate from the generic native HID
+merging path, the native movement-action engine, and Cyclone 2 XInput.
+It is **not** arbitrary vendor driver identity cloning. A USB-serial input
+injection port, non-HID configurations and arbitrary USB class requests
+remain out of scope.
 
 ## Regression checks
 

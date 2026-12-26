@@ -66,3 +66,14 @@ debugging only.
 
 See [../docs/BLE-CONFIG.md](../docs/BLE-CONFIG.md). The protocol deliberately keeps every writable
 payload at 20 bytes or less so it does not depend on a negotiated large MTU.
+
+## Device replay and advanced native HID
+
+In Diagnostics, **On-device diagnostic replay** supports single-pass,
+bounded physical keyboard/mouse capture and replay with encrypted BLE session
+and local GPIO confirmation. It has independent firmware state, not a profile
+macro, and never uploads arbitrary input events. The Native HID screen exposes
+two-interface HID proxy availability where matching optional two-wire firmware
+is flashed on both ESP32-S3 devices. Standard Feature/Output class GET_REPORT
+forwards to the real physical interface with a bounded 180-ms timeout;
+arbitrary vendor USB configurations remain unsupported.

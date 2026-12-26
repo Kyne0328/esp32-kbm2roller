@@ -56,3 +56,20 @@ keystroke captures, store fixtures only in a restricted location, not Git.
 into the ESP32, and cannot validate bus delivery or timing without externally
 synchronized physical measurements. The broader stored-playback roadmap
 remains a separate supported-mode and hardware-verification task.
+
+## Pad-resident native HID capture and single-pass replay
+
+Separate from the offline trace fixture converter, the ESP32 pad has a RAM-only
+recorder/replayer behind an encrypted BLE characteristic
+`f3641415-00b0-4240-ba50-05ca45bf8abc`. The Windows Diagnostics page can
+capture, stop, replay once, cancel or clear up to 128 physical input-state
+samples or 5 seconds. Recording and playback both require the pad's physical
+GPIO confirmation. Playback is disabled in XInput and raw HID proxy modes,
+does not accept user-uploaded event streams, and interrupts on physical
+input, lost UART/USB readiness, and BLE disconnect. An additional neutral
+output is required before a new recording can begin.
+
+It records mapper-side physical inputs after UART reception/native sensitivity
+scaling; it does not measure USB-host interrupt timestamps or end-to-end
+Windows application delivery. Playback timing is scheduled by the mapper
+and still requires physical USB verification.

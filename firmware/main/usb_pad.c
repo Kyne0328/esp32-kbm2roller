@@ -696,9 +696,9 @@ static const uint8_t s_passthrough_hid_report_desc[] = {
 #if CONFIG_APP_USB_PROXY
 #include "hid_descriptor_validate.h"
 #include "freertos/queue.h"
-/* Native HID report proxy is a separate output backend. It deliberately
- * retains ESP32-KK's generic USB device identity and supports one standard
- * HID interface, not vendor driver impersonation. */
+/* Native HID report proxy retains ESP32-KK's USB device identity.
+ * It handles up to two selected Full-Speed HID interfaces, not arbitrary
+ * vendor/non-HID USB device cloning. */
 typedef struct {
     uint8_t source_address, source_interface, length;
     uint8_t bytes[64];

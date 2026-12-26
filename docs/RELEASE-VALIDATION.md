@@ -48,9 +48,10 @@ only compile and deterministic fixture behavior.
 - **Production-ready:** end-to-end recovery, control protocol, USB compatibility,
   update rollback, and trace/timing claims independently verified.
 
-A full transparent descriptor/control-request USB proxy and integrated per-device
-capture remain distinct roadmap deliverables, not provided by the current generic
-passthrough backend.
+Bounded two-interface HID report proxying and RAM-only native-HID diagnostic
+capture/replay are implemented as **optional, separate subsystems**. Arbitrary
+vendor-transparent USB configuration/endpoint cloning is not implemented and
+is not claimed as part of the generic native HID backend.
 
 - Optional two-board OTA delivery: initial wired flash of `s3padota2` and `s3inputota`; physically authorize target board; upload, validate SHA-256 and ESP-IDF image, restart the target, verify rollback across interrupted uploads or invalid boot attempts. Not yet hardware validated.
 
@@ -58,15 +59,18 @@ passthrough backend.
 
 The opt-in native axis scaling subsystem has isolated host-side tests and
 device-backed BLE settings, but has not yet passed physical mouse testing.
-The offline HID trace replay tool checks deterministic test fixtures without
-emitting input; it is not hardware input playback.
+Offline replay reconstructs deterministic JSONL fixtures without sending
+input. Separate **pad-resident** capture/replay now records at most 128
+physical native-HID states or 5 seconds and plays once after encrypted BLE
+and local GPIO confirmation, with neutral release and interruption checks.
 
 The reference Medius v3.5.1 binaries were inspected statically; see
 [MEDIUS-FIRMWARE-REFERENCE.md](MEDIUS-FIRMWARE-REFERENCE.md).
 A referenced firmware feature is not considered implemented here unless it
 exists in ESP32-KK source and is covered by an appropriate acceptance test.
 
-**Still open:** transparent arbitrary multi-interface USB control forwarding,
-real USB bus-delivery latency statistics, device-level sequence playback, and
-full hardware-based compatibility/recovery validation. Do not classify these
-as delivered merely because proxy or trace support exists.
+**Still open:** arbitrary non-HID vendor USB configuration forwarding,
+synchronized physical-host-to-Windows latency measurements, and full
+hardware-based compatibility, backpressure, recovery and OTA testing.
+Bounded HID GET_REPORT and two-HID forwarding compile but cannot establish
+physical feature compatibility or end-to-end timing until tested on boards.

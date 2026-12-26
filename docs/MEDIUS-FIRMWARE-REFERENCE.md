@@ -43,12 +43,14 @@ advertising a compatibility claim. Capture budgets, endpoint availability,
 control-request behavior, descriptor lengths, and attach/detach recovery are
 architectural constraints, not cosmetic USB identity fields.
 
-ESP32-KK's implemented optional proxy currently handles a **selected standard
-HID interface** with descriptor validation, bounded input reports,
-Output/Feature SET_REPORT forwarding, and a cached Input GET_REPORT.
-It does not implement a general multi-interface vendor-transparent USB proxy,
-asynchronous Feature GET_REPORT, arbitrary USB configurations, or isochronous
-transfer forwarding.
+ESP32-KK now has a separately maintained, opt-in **two-HID-interface** USB
+report proxy, validated descriptor snapshots, real physical Input reports,
+Output/Feature SET_REPORT, bounded physical Feature/Output GET_REPORT, and
+per-interface cached Input GET_REPORT. The implementation has explicit
+64-byte report, 1024-byte descriptor, 180-ms control timeout, and 2-interface
+limits. It does not clone vendor VID/PID, entire USB configuration graphs,
+alternate settings, isochronous/bulk endpoints, or arbitrary vendor drivers.
+All those limits still need physical compatibility testing.
 
 The correct engineering direction is incremental, independently testable
 compatibility with explicit rejection of unsupported devices. Expand only
