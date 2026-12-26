@@ -1,0 +1,4 @@
+# Optional backchannel build: not enabled in ordinary one-wire configuration.
+CONFIG_APP_LINK_BACKCHANNEL=y
+CONFIG_APP_LINK_TX_GPIO=4
+CONFIG_APP_LINK_RX_GPIO=5
