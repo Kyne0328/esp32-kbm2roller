@@ -365,8 +365,10 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
         free_iface(iface);
 
         if (had_keyboard && !service_hotkey()) {
-            /* Unplugging a keyboard must also clear the hotkey edge detector. */
-            if (count_keyboard_ifaces() == 0) input_state_set_keyboard_present(false);
+            /* A detached boot keyboard must not clear the media state of a separate
+             * surviving physical Consumer Control interface. */
+            if (count_keyboard_ifaces() == 0 && count_consumer_ifaces() == 0)
+                input_state_set_keyboard_present(false);
             else publish_keyboard_aggregate();
         }
         if (had_consumer) {
@@ -449,7 +451,10 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
         return;
     }
 
+    /* A keyboard combining normal and media reports requires report protocol;
+     * forcing boot mode would discard the Consumer Control report IDs. */
     iface->use_generic = params.sub_class != HID_SUBCLASS_BOOT_INTERFACE ||
+                         iface->has_consumer ||
                          (params.proto != HID_PROTOCOL_KEYBOARD &&
                           params.proto != HID_PROTOCOL_MOUSE);
     if (!iface->use_generic) {
