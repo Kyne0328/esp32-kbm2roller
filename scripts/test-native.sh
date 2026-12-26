@@ -165,6 +165,8 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
 "$out"
 rm -f "$out"
 
+node "$root/tests/test_config_app_session.cjs"
+
 python3 -m py_compile "$root/scripts/capture_xinput.py" "$root/scripts/compare_input_traces.py" \
   "$root/scripts/analyze_stick_physics.py" "$root/scripts/analyze_gameplay_statistics.py" \
   "$root/scripts/calibrate_input.py"
