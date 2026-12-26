@@ -144,7 +144,7 @@ int main(void)
 
     /* Rebind Tap to C; F6 becomes ordinary physical input again. */
     movement_actions_init(&e);
-    uint8_t bindings[5] = {0x06, F7, F8, F9, F10};
+    uint8_t bindings[MOVEMENT_ACTION_COUNT] = {0x06, F7, F8, F9, F10};
     movement_actions_set_bindings(&e, true, bindings);
     p = (hid_input_state_t){.keyboard_connected = true, .keys = {F6}};
     o = step(&e, p, 0);
