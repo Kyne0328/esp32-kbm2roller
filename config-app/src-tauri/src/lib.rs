@@ -397,8 +397,7 @@ struct PhysicalIdentityStatus {
 }
 
 fn decode_physical_identity(bytes: &[u8]) -> Result<PhysicalIdentityStatus, String> {
-    if bytes.len() != 12 || bytes[0] != 1 || bytes[1] & !0x0f != 0 ||
-        bytes[11] != 0 {
+    if bytes.len() != 12 || bytes[0] != 1 || bytes[1] & !0x0f != 0 || bytes[11] != 0 {
         return Err("invalid physical HID identity status".to_string());
     }
     Ok(PhysicalIdentityStatus {
@@ -1462,8 +1461,11 @@ async fn set_physical_identity(
         .await
         .map_err(|err| format!("cannot choose attached device identity: {err}"))?;
     let status = decode_physical_identity(
-        &connection.peripheral.read(ch).await
-            .map_err(|err| format!("cannot confirm physical HID identity: {err}"))?
+        &connection
+            .peripheral
+            .read(ch)
+            .await
+            .map_err(|err| format!("cannot confirm physical HID identity: {err}"))?,
     )?;
     if status.requested != enabled {
         return Err("device did not retain requested physical HID identity".to_string());
