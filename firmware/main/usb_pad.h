@@ -26,6 +26,16 @@
 extern "C" {
 #endif
 
+typedef struct {
+    uint32_t queued_reports;
+    uint32_t busy_reports;
+    bool mounted;
+    bool passthrough;
+} usb_pad_stats_t;
+
+/* Safe read-only transport statistics for BLE diagnostics. */
+void usb_pad_get_stats(usb_pad_stats_t *out);
+
 /* Installs the USB device stack and registers the XInput class driver. Call once. */
 esp_err_t usb_pad_start(void);
 

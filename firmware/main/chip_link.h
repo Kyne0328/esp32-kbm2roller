@@ -77,6 +77,16 @@ bool chip_link_mode_is_passthrough(void);
 /* Receiver only: whether a frame arrived recently enough (APP_LINK_PEER_TIMEOUT_MS). */
 bool chip_link_peer_alive(void);
 
+/* Read-only counters for the onboard BLE diagnostics characteristic. */
+typedef struct {
+    uint32_t received_frames;
+    uint32_t crc_errors;
+    uint32_t sequence_gaps;
+    uint32_t timeout_events;
+    bool peer_alive;
+} chip_link_stats_t;
+void chip_link_get_stats(chip_link_stats_t *out);
+
 #ifdef __cplusplus
 }
 #endif

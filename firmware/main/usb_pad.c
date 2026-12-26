@@ -19,6 +19,8 @@
 #include "device/usbd_pvt.h"
 
 static const char *TAG = "usb_pad";
+static volatile uint32_t s_usb_reports_queued;
+static volatile uint32_t s_usb_reports_busy;
 
 /* ------------------------------------------------------------------ descriptors */
 
@@ -551,13 +553,16 @@ bool usb_pad_send(const gamepad_state_t *state)
         return true; /* nothing changed since the last successfully queued report */
     }
     if (usbd_edpt_busy(0, XINPUT_EP_IN)) {
+        s_usb_reports_busy++;
         return false; /* previous report still in flight; the next tick will carry this one */
     }
 
     memcpy(s_report, r, sizeof(r));
     if (!usbd_edpt_xfer(0, XINPUT_EP_IN, s_report, sizeof(s_report), false)) {
+        s_usb_reports_busy++;
         return false;
     }
+    s_usb_reports_queued++;
     memcpy(s_last_report, r, sizeof(r));
     s_last_report_valid = true;
     return true;
@@ -775,6 +780,7 @@ bool usb_pad_service_mode(void)
         return false;
     }
     if (!tud_hid_ready()) {
+        s_usb_reports_busy++;
         return false;
     }
 
@@ -785,8 +791,10 @@ bool usb_pad_service_mode(void)
      */
     if (s_pt_kbd_dirty) {
         if (!tud_hid_keyboard_report(PT_REPORT_ID_KBD, s_pt_mods, s_pt_keys)) {
+            s_usb_reports_busy++;
             return false;
         }
+        s_usb_reports_queued++;
         s_pt_kbd_dirty = false;
         return true;
     }
@@ -797,8 +805,10 @@ bool usb_pad_service_mode(void)
         const hid_mouse_sent_t sent = hid_mouse_encode16(s_pt_buttons, s_pt_dx,
                                                          s_pt_dy, s_pt_wheel, payload);
         if (!tud_hid_report(PT_REPORT_ID_MOUSE, payload, sizeof(payload))) {
+            s_usb_reports_busy++;
             return false;
         }
+        s_usb_reports_queued++;
         s_pt_last_sent_buttons = s_pt_buttons;
         /* Subtract only a successfully queued delta; any remainder rides the next tick. */
         s_pt_dx -= sent.dx;
@@ -809,6 +819,19 @@ bool usb_pad_service_mode(void)
 }
 
 #endif /* CONFIG_APP_USB_PASSTHROUGH */
+
+void usb_pad_get_stats(usb_pad_stats_t *out)
+{
+    if (!out) return;
+    out->queued_reports = s_usb_reports_queued;
+    out->busy_reports = s_usb_reports_busy;
+    out->mounted = tud_mounted();
+#if CONFIG_APP_USB_PASSTHROUGH
+    out->passthrough = s_passthrough;
+#else
+    out->passthrough = false;
+#endif
+}
 
 /* ----------------------------------------------------------------------- start */
 

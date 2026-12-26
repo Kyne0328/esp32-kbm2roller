@@ -382,6 +382,7 @@ static void sender_task(void *arg)
 
 static volatile uint32_t s_last_frame_tick;
 static uint32_t s_rx_frames;
+static volatile uint32_t s_peer_timeout_events;
 #if !CONFIG_APP_LINK_PROBE_RX
 static uint32_t s_crc_errors; /* only the real receive path counts these */
 static uint32_t s_seq_gap_events;
@@ -649,6 +650,7 @@ static void receiver_task(void *arg)
         /* Link watchdog: silence is meaningful, because the sender keepalives. */
         bool alive = chip_link_peer_alive();
         if (peer_was_alive && !alive) {
+            s_peer_timeout_events++;
             ESP_LOGW(TAG, "peer silent for %d ms - clearing its input state",
                      CONFIG_APP_LINK_PEER_TIMEOUT_MS);
             LINK_MOUSE_PRESENT(false);
@@ -674,6 +676,24 @@ static void receiver_task(void *arg)
 }
 
 #endif /* CONFIG_APP_LINK_RECEIVER */
+
+/* ---------------------------------------------------------------- diagnostics */
+
+/* Aligned ESP32 32-bit counter reads are atomic; a snapshot is best-effort, read-only. */
+void chip_link_get_stats(chip_link_stats_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+#if CONFIG_APP_LINK_RECEIVER
+    out->received_frames = s_rx_frames;
+    out->timeout_events = s_peer_timeout_events;
+#if !CONFIG_APP_LINK_PROBE_RX
+    out->crc_errors = s_crc_errors;
+    out->sequence_gaps = s_seq_gap_events;
+#endif
+    out->peer_alive = chip_link_peer_alive();
+#endif
+}
 
 /* -------------------------------------------------------------------------- start */
 

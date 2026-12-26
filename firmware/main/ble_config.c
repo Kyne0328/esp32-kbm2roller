@@ -3,6 +3,12 @@
 #include <string.h>
 
 #include "ble_stack.h"
+#if !CONFIG_APP_LINK_DISABLED
+#include "chip_link.h"
+#endif
+#if CONFIG_APP_USB_PAD
+#include "usb_pad.h"
+#endif
 #include "bridge_profile.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -56,6 +62,9 @@ static ble_uuid128_t s_variation_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_radial_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x08, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_diagnostics_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x09, 0x14, 0x64, 0xf3);
 
 enum {
     CTRL_SELECT_EDIT = 0x01,
@@ -72,6 +81,7 @@ enum {
 #define VARIATION_LEN  9
 #define RADIAL_LEN      9
 #define TELEMETRY_LEN 16
+#define DIAGNOSTICS_LEN 20 /* Fits default BLE ATT 23-byte MTU without fragmentation. */
 
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_telemetry_handle;
@@ -564,6 +574,56 @@ static int telemetry_access(uint16_t conn_handle, uint16_t attr_handle,
     return append_flat(ctxt->om, data, sizeof(data));
 }
 
+/* Binary diagnostics v1: flags, RX frames, CRC errors, sequence gaps,
+ * peer timeouts (u16), queued USB reports (u16), and USB endpoint busy (u16).
+ * This is read-only and deliberately does not expose input injection commands. */
+static int diagnostics_access(uint16_t conn_handle, uint16_t attr_handle,
+                              struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR)
+        return BLE_ATT_ERR_UNLIKELY;
+
+    uint8_t data[DIAGNOSTICS_LEN] = {0};
+    data[0] = 1;
+#if !CONFIG_APP_LINK_DISABLED
+    chip_link_stats_t link;
+    chip_link_get_stats(&link);
+    data[1] |= 0x08u; /* inter-chip link configured */
+    if (link.peer_alive) data[1] |= 0x01u;
+    data[2] = (uint8_t)link.received_frames;
+    data[3] = (uint8_t)(link.received_frames >> 8);
+    data[4] = (uint8_t)(link.received_frames >> 16);
+    data[5] = (uint8_t)(link.received_frames >> 24);
+    data[6] = (uint8_t)link.crc_errors;
+    data[7] = (uint8_t)(link.crc_errors >> 8);
+    data[8] = (uint8_t)(link.crc_errors >> 16);
+    data[9] = (uint8_t)(link.crc_errors >> 24);
+    data[10] = (uint8_t)link.sequence_gaps;
+    data[11] = (uint8_t)(link.sequence_gaps >> 8);
+    data[12] = (uint8_t)(link.sequence_gaps >> 16);
+    data[13] = (uint8_t)(link.sequence_gaps >> 24);
+    const uint16_t timeouts = (uint16_t)(link.timeout_events > UINT16_MAX
+                                         ? UINT16_MAX : link.timeout_events);
+    put_u16(&data[14], timeouts);
+#endif
+#if CONFIG_APP_USB_PAD
+    usb_pad_stats_t usb;
+    usb_pad_get_stats(&usb);
+    if (usb.passthrough) data[1] |= 0x02u;
+    if (usb.mounted) data[1] |= 0x04u;
+    const uint16_t queued = (uint16_t)(usb.queued_reports > UINT16_MAX
+                                       ? UINT16_MAX : usb.queued_reports);
+    const uint16_t busy = (uint16_t)(usb.busy_reports > UINT16_MAX
+                                     ? UINT16_MAX : usb.busy_reports);
+    put_u16(&data[16], queued);
+    put_u16(&data[18], busy);
+#endif
+    return append_flat(ctxt->om, data, sizeof(data));
+}
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -609,6 +669,11 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = telemetry_access,
                 .val_handle = &s_telemetry_handle,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+            },
+            {
+                .uuid = &s_diagnostics_uuid.u,
+                .access_cb = diagnostics_access,
+                .flags = BLE_GATT_CHR_F_READ,
             },
             {0},
         },
