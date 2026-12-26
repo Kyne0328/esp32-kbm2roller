@@ -44,6 +44,8 @@
     diagnosticsPending: false,
     traceStatus: null,
     proxyStatus: null,
+    otaStatus: null,
+    otaUploading: false,
     hydrating: false,
     unsaved: false,
     liveWriteTimer: null,
@@ -463,10 +465,13 @@
     renderActionTiming();
     renderProfileBackup();
     renderNativeProxy();
+    renderOta();
     if (!state.connected) {
       state.traceStatus = null;
       state.proxyStatus = null;
+      state.otaStatus = null;
       renderTraceStatus();
+      renderOta();
       renderNativeProxy();
     }
 
@@ -1022,6 +1027,75 @@
     renderNativeProxy();
   }
 
+
+  function renderOta() {
+    const ota = state.otaStatus;
+    const supported = state.connected && ota;
+    const busy = state.otaUploading;
+    const selected = $("ota-bin-file").files?.[0];
+    $("ota-file-name").textContent = selected
+      ? selected.name + " · " + selected.size.toLocaleString() + " bytes"
+      : "No firmware image selected.";
+    $("ota-bin-file").disabled = !supported || busy;
+    $("ota-refresh").disabled = !state.connected || busy;
+    $("ota-upload").disabled = !supported || busy || !selected ||
+      ota.state === 1 || ota.state === 2;
+    $("ota-abort").disabled = !supported || busy || ota.state !== 1;
+    $("ota-status").textContent = !state.connected
+      ? "Connect to check firmware update availability."
+      : !ota ? "No OTA delivery service found. Flash the dual-slot pad variant first."
+      : ota.state === 2 ? "Image verified, next boot slot selected. Restart the pad deliberately."
+      : ota.state === 1 ? "Firmware transfer in progress. Keep the device powered."
+      : ota.state === 3 ? "Last transfer failed, error code " + ota.error
+      : ota.physical_confirmed ? "Physical confirmation is active. Device is ready to receive."
+      : "Hold the device's OTA confirmation button to authorize a new transfer.";
+  }
+  async function refreshOta() {
+    if (!state.connected) { state.otaStatus = null; renderOta(); return; }
+    try { state.otaStatus = await invoke("read_ota_status"); }
+    catch (error) {
+      state.otaStatus = null;
+      showToast("OTA status unavailable: " + errorMessage(error), true);
+    }
+    renderOta();
+  }
+  function wireOta() {
+    $("ota-bin-file").addEventListener("change", renderOta);
+    $("ota-refresh").addEventListener("click", () => { void refreshOta(); });
+    $("ota-upload").addEventListener("click", async () => {
+      const file = $("ota-bin-file").files?.[0];
+      if (!file || !state.connected || state.otaUploading) return;
+      if (file.size < 512 || file.size > 1900544) {
+        showToast("Application image must be 512 bytes to 1.81 MiB.", true);
+        return;
+      }
+      state.otaUploading = true;
+      renderOta();
+      try {
+        const data = [...new Uint8Array(await file.arrayBuffer())];
+        if (data[0] !== 0xe9) throw Error("Invalid ESP32 application binary magic.");
+        state.otaStatus = await invoke("upload_ota_image", { image: data });
+        $("ota-progress").value = 100;
+        $("ota-progress-label").textContent = "100% · Image verified";
+        showToast("OTA image staged and validated. Restart the pad when ready.");
+      } catch (error) {
+        showToast("Firmware update failed: " + errorMessage(error), true);
+        await refreshOta();
+      } finally {
+        state.otaUploading = false;
+        renderOta();
+      }
+    });
+    $("ota-abort").addEventListener("click", async () => {
+      try {
+        state.otaStatus = await invoke("abort_ota_update");
+        showToast("Incomplete update discarded.");
+      } catch (error) { showToast(errorMessage(error), true); }
+      renderOta();
+    });
+    renderOta();
+  }
+
   function renderTraceStatus() {
     const status = state.traceStatus;
     const compatible = Boolean(state.connected && status);
@@ -1441,6 +1515,7 @@
     wireProfileBackup();
     wireTrace();
     wireNativeProxy();
+    wireOta();
     updateCurve();
 
     qsa(".nav-item").forEach((button) => {
@@ -1449,6 +1524,7 @@
         qsa(".view").forEach((view) => view.classList.remove("is-visible"));
         $(`view-${button.dataset.view}`).classList.add("is-visible");
         if (button.dataset.view === "native") void refreshNativeProxy();
+        if (button.dataset.view === "updates") void refreshOta();
         if (button.dataset.view === "diagnostics") {
           refreshTransportDiagnostics();
           void refreshTraceStatus();
@@ -1575,6 +1651,15 @@
 
   async function bootstrap() {
     wireUi();
+
+    await listen("ota-progress", (event) => {
+      if (!state.otaUploading) return;
+      const { sent, total } = event.payload;
+      const pct = total > 0 ? Math.round(100 * sent / total) : 0;
+      $("ota-progress").value = pct;
+      $("ota-progress-label").textContent = String(pct) + "% · " +
+        Number(sent).toLocaleString() + " / " + Number(total).toLocaleString() + " bytes";
+    });
 
     await listen("bridge-telemetry", (event) => {
       updateTelemetry(event.payload);

@@ -54,6 +54,9 @@
           <span class="nav-glyph" aria-hidden="true">◉</span>
           <span>Input Lab</span>
         </button>
+        <button class="nav-item" data-view="updates" type="button">
+          <span class="nav-glyph" aria-hidden="true">⇧</span><span>Firmware Updates</span>
+        </button>
         <button class="nav-item" data-view="diagnostics" type="button">
           <span class="nav-glyph" aria-hidden="true">⌁</span>
           <span>Diagnostics</span>
@@ -493,6 +496,36 @@
         <iframe class="lab-frame" id="lab-frame" title="Interactive keyboard, mouse and analog-stick laboratory"
           src="./lab/index.html" loading="lazy"></iframe>
         <p class="field-hint lab-foot">Compatible tuning includes WASD response and steering, angular variation, and mouse shaping. Configure the new normal/walk radial ranges in the Movement view.</p>
+      </section>
+
+      <section id="view-updates" class="view" aria-labelledby="updates-title">
+        <div class="view-heading"><div>
+          <p class="eyebrow">Physically confirmed update</p>
+          <h2 id="updates-title">Firmware updates</h2>
+          <p>Install a verified ESP32-S3 pad application image into the inactive OTA partition. Requires the optional OTA firmware build, a physically held confirmation button, and an encrypted BLE connection.</p>
+        </div></div>
+        <article class="panel">
+          <div class="panel-heading"><div><span class="panel-kicker">Pad firmware only</span><h3>Upload application image</h3></div></div>
+          <p id="ota-status" role="status" class="field-hint">Connect to check update support.</p>
+          <div class="ota-upload-grid">
+            <div>
+              <label for="ota-bin-file">ESP32-S3 application .bin</label>
+              <input type="file" id="ota-bin-file" accept=".bin,application/octet-stream" disabled />
+              <p id="ota-file-name" class="field-hint">No file selected.</p>
+            </div>
+            <div>
+              <label for="ota-progress">Transfer progress</label>
+              <progress id="ota-progress" max="100" value="0"></progress>
+              <p id="ota-progress-label" class="field-hint">0%</p>
+            </div>
+          </div>
+          <div class="backup-actions">
+            <button id="ota-refresh" class="button button-secondary" type="button" disabled>Refresh device</button>
+            <button id="ota-upload" class="button button-primary" type="button" disabled>Verify and upload</button>
+            <button id="ota-abort" class="button button-secondary" type="button" disabled>Abort update</button>
+          </div>
+          <p class="field-hint">Update starts only while holding the physical confirmation GPIO low. Both the expected SHA-256 and ESP-IDF app image are validated before changing the boot slot. A completed update requires an intentional device restart to activate. Keep the input-host board connected and use serial flashing for its independent firmware.</p>
+        </article>
       </section>
 
       <section id="view-diagnostics" class="view" aria-labelledby="diagnostics-title">
