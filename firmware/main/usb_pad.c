@@ -8,6 +8,10 @@
 #include "hid_transition_queue.h"
 #include "input_trace.h"
 #include "chip_link.h"
+#if CONFIG_APP_USB_PROXY
+#include "link_proxy_get.h"
+#include "freertos/semphr.h"
+#endif
 
 #include <string.h>
 
@@ -519,6 +523,8 @@ static const uint8_t *passthrough_report_descriptor(uint8_t instance);
 #if CONFIG_APP_USB_PROXY
 static uint16_t proxy_get_cached_input(uint8_t instance, uint8_t report_id,
                                         uint8_t *buffer, uint16_t requested);
+static uint16_t proxy_get_physical(uint8_t instance, hid_report_type_t type,
+                                    uint8_t report_id, uint8_t *buffer, uint16_t requested);
 #endif
 #endif
 
@@ -536,9 +542,12 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
                                uint8_t *buffer, uint16_t reqlen)
 {
 #if CONFIG_APP_USB_PROXY
-    if (s_descriptor_passthrough && usb_pad_proxy_active() &&
-        type == HID_REPORT_TYPE_INPUT)
-        return proxy_get_cached_input(instance, report_id, buffer, reqlen);
+    if (s_descriptor_passthrough && usb_pad_proxy_active()) {
+        if (type == HID_REPORT_TYPE_INPUT)
+            return proxy_get_cached_input(instance, report_id, buffer, reqlen);
+        if (type == HID_REPORT_TYPE_FEATURE || type == HID_REPORT_TYPE_OUTPUT)
+            return proxy_get_physical(instance, type, report_id, buffer, reqlen);
+    }
 #endif
     (void)report_id;
     (void)type;
@@ -694,6 +703,14 @@ typedef struct {
     uint8_t bytes[64];
 } proxy_hid_report_t;
 static QueueHandle_t s_proxy_reports;
+/* On-demand physical GET_REPORT is serialized separately from the report
+ * pipeline. An unanswered physical request returns zero, never guessed bytes. */
+static SemaphoreHandle_t s_proxy_get_done;
+static SemaphoreHandle_t s_proxy_get_mutex;
+static portMUX_TYPE s_proxy_get_lock = portMUX_INITIALIZER_UNLOCKED;
+static link_proxy_get_rx_t s_proxy_get_rx;
+static uint8_t s_proxy_get_next_token;
+static uint32_t s_proxy_get_timeouts;
 static uint8_t s_proxy_report_descriptor[1024];
 static uint16_t s_proxy_report_length;
 static uint8_t s_proxy_addr, s_proxy_iface;
@@ -741,6 +758,61 @@ static void proxy_cache_input(uint8_t instance, uint8_t id,
     memcpy(entry->payload, payload, length);
     taskEXIT_CRITICAL(&s_proxy_cache_lock);
 }
+void usb_pad_proxy_get_report_reply(const uint8_t *packet, uint8_t len)
+{
+    if (!packet || !len) return;
+    bool completed = false;
+    taskENTER_CRITICAL(&s_proxy_get_lock);
+    const link_proxy_get_result_t result = link_proxy_get_feed(&s_proxy_get_rx, packet, len);
+    completed = result == LINK_PROXY_GET_READY || result == LINK_PROXY_GET_FAILED;
+    taskEXIT_CRITICAL(&s_proxy_get_lock);
+    if (completed && s_proxy_get_done) xSemaphoreGive(s_proxy_get_done);
+}
+
+/* TinyUSB calls this on its own task. The UART and physical USB workers are
+ * independent tasks. Keep EP0 control completion bounded to 180 milliseconds:
+ * a missing/unsupported physical request must never hang USB indefinitely. */
+static uint16_t proxy_get_physical(uint8_t instance, hid_report_type_t type,
+                                    uint8_t report_id, uint8_t *buffer, uint16_t requested)
+{
+    uint8_t addr = 0, iface = 0;
+    if (!buffer || !requested || !s_proxy_active || !s_proxy_get_mutex ||
+        !s_proxy_get_done ||
+        (type != HID_REPORT_TYPE_FEATURE && type != HID_REPORT_TYPE_OUTPUT) ||
+        !chip_link_peer_alive() ||
+        !usb_pad_proxy_source_instance(instance, &addr, &iface))
+        return 0;
+
+    if (xSemaphoreTake(s_proxy_get_mutex, 0) != pdTRUE)
+        return 0;
+    /* A timed-out stale completion cannot answer a new token. */
+    while (xSemaphoreTake(s_proxy_get_done, 0) == pdTRUE) {}
+    const uint8_t token = ++s_proxy_get_next_token;
+    taskENTER_CRITICAL(&s_proxy_get_lock);
+    link_proxy_get_begin(&s_proxy_get_rx, token);
+    taskEXIT_CRITICAL(&s_proxy_get_lock);
+    const uint8_t limit = requested > 64 ? 64 : (uint8_t)requested;
+    uint16_t count = 0;
+    if (chip_link_proxy_send_get_report(token, addr, iface,
+                                        (uint8_t)type, report_id, limit) &&
+        xSemaphoreTake(s_proxy_get_done, pdMS_TO_TICKS(180)) == pdTRUE) {
+        taskENTER_CRITICAL(&s_proxy_get_lock);
+        if (!s_proxy_get_rx.pending && s_proxy_get_rx.status == 0 &&
+            s_proxy_get_rx.position && s_proxy_get_rx.position <= limit) {
+            count = s_proxy_get_rx.position;
+            memcpy(buffer, s_proxy_get_rx.data, count);
+        }
+        taskEXIT_CRITICAL(&s_proxy_get_lock);
+    } else {
+        ++s_proxy_get_timeouts;
+    }
+    taskENTER_CRITICAL(&s_proxy_get_lock);
+    s_proxy_get_rx.pending = false;
+    taskEXIT_CRITICAL(&s_proxy_get_lock);
+    xSemaphoreGive(s_proxy_get_mutex);
+    return count;
+}
+
 static uint16_t proxy_get_cached_input(uint8_t instance, uint8_t report_id,
                                         uint8_t *buffer, uint16_t requested)
 {
@@ -1315,7 +1387,10 @@ esp_err_t usb_pad_start(void)
 {
 #if CONFIG_APP_USB_PROXY
     s_proxy_reports = xQueueCreate(16, sizeof(proxy_hid_report_t));
-    if (!s_proxy_reports) return ESP_ERR_NO_MEM;
+    s_proxy_get_done = xSemaphoreCreateBinary();
+    s_proxy_get_mutex = xSemaphoreCreateMutex();
+    if (!s_proxy_reports || !s_proxy_get_done || !s_proxy_get_mutex)
+        return ESP_ERR_NO_MEM;
 #endif
     esp_err_t err = install_identity(false);
     if (err != ESP_OK) {

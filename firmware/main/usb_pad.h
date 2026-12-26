@@ -102,6 +102,8 @@ bool usb_pad_proxy_active(void);
 uint32_t usb_pad_proxy_drops(void);
 bool usb_pad_proxy_source(uint8_t *address, uint8_t *iface);
 bool usb_pad_proxy_source_instance(uint8_t instance, uint8_t *address, uint8_t *iface);
+/* Called only from the CRC-verified UART receiver task. */
+void usb_pad_proxy_get_report_reply(const uint8_t *packet, uint8_t length);
 void usb_pad_proxy_status(uint8_t output[12]);
 bool usb_pad_proxy_descriptor_received(uint8_t slot, uint8_t address, uint8_t iface,
                                        const uint8_t *data, uint16_t length);
