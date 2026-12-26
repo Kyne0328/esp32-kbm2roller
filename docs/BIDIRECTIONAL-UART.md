@@ -45,3 +45,9 @@ constitute arbitrary feature-report or vendor-specific USB control proxying.
 ## Acknowledged input-board OTA relay
 
 The optional `s3padota2` ↔ `s3inputota` pair sends OTA commands as reverse UART type 0x50 and bounded data chunks as type 0x51. The input board sends a correlated success/error acknowledgment and 20-byte image-update status over the ordinary forward UART as type 0x52. Each desktop BLE write waits for the matching UART acknowledgement. Target selection is explicit, and both boards require their own physical confirmation button when their firmware is updated.
+
+## Report-protocol Output and Feature SET_REPORT
+
+The generic one-interface HID proxy now forwards standard HID Output and Feature SET_REPORT data (up to 64 bytes) from TinyUSB callbacks to the selected physical source through bounded reverse UART fragments. The input-host firmware reassembles them and uses the HID host class Set_Report API from a separate worker task; TinyUSB callbacks do not wait for control requests. The source address, interface, transaction token, report ID, type and fragment offset must match. Missing fragments are discarded rather than applied to the wrong peripheral.
+
+The Windows HID GET_REPORT control path still requires a future asynchronous USB-control class driver for transparent vendor-feature parity; TinyUSB's standard synchronous callback cannot simply block waiting on inter-chip UART. Thus the proxy supports standard HID report maps with bounded input and output, but does not guarantee arbitrary vendor USB driver compatibility.

@@ -85,6 +85,59 @@ static void proxy_choose_survivor(void)
 }
 #endif
 
+
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+typedef struct {
+    uint8_t address, iface, report_type, report_id, len;
+    uint8_t payload[64];
+} host_proxy_control_t;
+static QueueHandle_t s_proxy_control_queue;
+static uint32_t s_proxy_control_failures;
+bool usb_hid_host_request_proxy_set_report(uint8_t address, uint8_t iface,
+                                           uint8_t report_type, uint8_t report_id,
+                                           const uint8_t *data, uint8_t len)
+{
+    if (!s_proxy_control_queue || !data || len == 0 || len > 64 ||
+        (report_type != 2 && report_type != 3)) return false;
+    host_proxy_control_t msg = {
+        .address = address, .iface = iface,
+        .report_type = report_type, .report_id = report_id, .len = len
+    };
+    memcpy(msg.payload, data, len);
+    if (xQueueSend(s_proxy_control_queue, &msg, 0) != pdTRUE) {
+        ++s_proxy_control_failures;
+        return false;
+    }
+    return true;
+}
+static void host_proxy_control_task(void *arg)
+{
+    (void)arg;
+    host_proxy_control_t job;
+    for (;;) {
+        if (xQueueReceive(s_proxy_control_queue, &job, portMAX_DELAY) != pdTRUE)
+            continue;
+        if (!s_proxy_selected || job.address != s_proxy_address ||
+            job.iface != s_proxy_interface) continue;
+        for (int i = 0; i < USB_HID_MAX_IFACES; ++i) {
+            iface_t *device = &s_ifaces[i];
+            if (!device->in_use) continue;
+            hid_host_dev_params_t params;
+            if (hid_host_device_get_params(device->handle, &params) != ESP_OK ||
+                params.addr != job.address || params.iface_num != job.iface) continue;
+            esp_err_t err = hid_class_request_set_report(
+                device->handle, job.report_type, job.report_id,
+                job.payload, job.len);
+            if (err != ESP_OK) {
+                ++s_proxy_control_failures;
+                ESP_LOGW(TAG, "HID proxy SET_REPORT failed addr=%u iface=%u id=%u: %s",
+                         job.address, job.iface, job.report_id, esp_err_to_name(err));
+            }
+            break;
+        }
+    }
+}
+#endif
 #if CONFIG_APP_LINK_SENDER && CONFIG_APP_LINK_BACKCHANNEL
 static QueueHandle_t s_keyboard_led_queue;
 static void keyboard_led_task(void *arg)
@@ -664,6 +717,12 @@ esp_err_t usb_hid_host_start(void)
     if (!s_keyboard_led_queue ||
         xTaskCreate(keyboard_led_task, "keyboard_led", 3072, NULL, 4, NULL) != pdPASS)
         return ESP_ERR_NO_MEM;
+#endif
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+    s_proxy_control_queue = xQueueCreate(8, sizeof(host_proxy_control_t));
+    if (!s_proxy_control_queue ||
+        xTaskCreate(host_proxy_control_task, "proxy_hid_control", 4096,
+                    NULL, 4, NULL) != pdPASS) return ESP_ERR_NO_MEM;
 #endif
     ESP_LOGI(TAG, "USB host up, waiting for keyboard/mouse HID interfaces");
 #if CONFIG_USB_HOST_HUBS_SUPPORTED

@@ -61,6 +61,7 @@ static const char *TAG = "link";
 #define LINK_TYPE_MGMT_REQUEST 0x10 /* versioned internal capabilities query   */
 #define LINK_TYPE_MGMT_REPLY   0x11 /* correlated internal capabilities reply  */
 #define LINK_TYPE_KEYBOARD_LEDS 0x31 /* pad -> input host keyboard LEDs u8         */
+#define LINK_TYPE_PROXY_SET_REPORT 0x33 /* pad -> host HID output/feature control  */
 #define LINK_TYPE_PROXY_RAW 0x44 /* host -> pad raw HID report chunks           */
 #if CONFIG_APP_OTA_LINK_RX || CONFIG_APP_OTA_RELAY
 #define LINK_TYPE_OTA_CTRL 0x50 /* pad -> input, 20-byte OTA control          */
@@ -585,6 +586,48 @@ static void sender_task(void *arg)
 
 #if CONFIG_APP_LINK_BACKCHANNEL
 
+
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+static struct {
+    uint8_t address, iface, token, report_type, report_id, total, next_offset;
+    uint8_t payload[64];
+    int64_t last_us;
+} s_proxy_set_rx;
+static void proxy_set_report_frame(const uint8_t *p, uint8_t len)
+{
+    if (!p || len < 9 || p[7] != len - 8 || p[5] == 0 ||
+        p[5] > sizeof(s_proxy_set_rx.payload) ||
+        (unsigned)p[6] + p[7] > p[5] ||
+        (p[3] != 2 && p[3] != 3))
+        return;
+    const int64_t now = esp_timer_get_time();
+    if (p[6] == 0) {
+        s_proxy_set_rx.address = p[0];
+        s_proxy_set_rx.iface = p[1];
+        s_proxy_set_rx.token = p[2];
+        s_proxy_set_rx.report_type = p[3];
+        s_proxy_set_rx.report_id = p[4];
+        s_proxy_set_rx.total = p[5];
+        s_proxy_set_rx.next_offset = 0;
+    }
+    if (now - s_proxy_set_rx.last_us > 500000 &&
+        p[6] != 0) return;
+    if (p[0] != s_proxy_set_rx.address || p[1] != s_proxy_set_rx.iface ||
+        p[2] != s_proxy_set_rx.token || p[3] != s_proxy_set_rx.report_type ||
+        p[4] != s_proxy_set_rx.report_id || p[5] != s_proxy_set_rx.total ||
+        p[6] != s_proxy_set_rx.next_offset) return;
+    memcpy(s_proxy_set_rx.payload + p[6], p + 8, p[7]);
+    s_proxy_set_rx.next_offset += p[7];
+    s_proxy_set_rx.last_us = now;
+    if (s_proxy_set_rx.next_offset == s_proxy_set_rx.total) {
+        (void)usb_hid_host_request_proxy_set_report(
+            s_proxy_set_rx.address, s_proxy_set_rx.iface,
+            s_proxy_set_rx.report_type, s_proxy_set_rx.report_id,
+            s_proxy_set_rx.payload, s_proxy_set_rx.total);
+        s_proxy_set_rx.next_offset = 0;
+    }
+}
+#endif
 #if CONFIG_APP_OTA_LINK_RX
 static void input_ota_process_frame(uint8_t kind, const uint8_t *payload, uint8_t len)
 {
@@ -653,6 +696,10 @@ static void backchannel_receive_task(void *arg)
                 } else if (type == LINK_TYPE_OTA_CTRL ||
                            type == LINK_TYPE_OTA_DATA) {
                     input_ota_process_frame(type, payload, len);
+#endif
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_USB_HID_HOST
+                } else if (type == LINK_TYPE_PROXY_SET_REPORT) {
+                    proxy_set_report_frame(payload, len);
 #endif
 #if CONFIG_APP_USB_HID_HOST
                 } else if (type == LINK_TYPE_KEYBOARD_LEDS && len == 1) {
@@ -758,6 +805,40 @@ static bool reverse_enqueue(uint8_t type, const uint8_t *payload, uint8_t len)
     if (len) memcpy(msg.payload, payload, len);
     return xQueueSend(s_reverse_tx_queue, &msg, 0) == pdPASS;
 }
+
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_RECEIVER
+static uint8_t s_reverse_proxy_serial;
+static uint32_t s_proxy_controls_dropped;
+bool chip_link_proxy_send_set_report(uint8_t address, uint8_t iface,
+                                    uint8_t report_type, uint8_t report_id,
+                                    const uint8_t *payload, uint16_t len)
+{
+    if (!s_reverse_tx_queue || !payload || !len || len > 64 ||
+        (report_type != 2 && report_type != 3)) return false;
+    const uint8_t token = ++s_reverse_proxy_serial;
+    /* One or two adjacent frames. All fragments have identity, length,
+     * token and offset; missing fragments are rejected on the input chip. */
+    const uint8_t count = (uint8_t)((len + 55) / 56);
+    if (uxQueueSpacesAvailable(s_reverse_tx_queue) < count) {
+        ++s_proxy_controls_dropped;
+        return false;
+    }
+    for (uint8_t off = 0; off < len;) {
+        const uint8_t n = len - off > 56 ? 56 : (uint8_t)(len - off);
+        uint8_t bytes[LINK_PAYLOAD_MAX] = {
+            address, iface, token, report_type, report_id,
+            (uint8_t)len, off, n
+        };
+        memcpy(bytes + 8, payload + off, n);
+        if (!reverse_enqueue(LINK_TYPE_PROXY_SET_REPORT, bytes, n + 8)) {
+            ++s_proxy_controls_dropped;
+            return false;
+        }
+        off += n;
+    }
+    return true;
+}
+#endif
 static void management_send_reply(const uint8_t *payload, uint8_t len)
 {
     if (!reverse_enqueue(LINK_TYPE_MGMT_REPLY, payload, len))

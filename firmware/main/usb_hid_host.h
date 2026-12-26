@@ -42,3 +42,11 @@ void usb_hid_host_get_stats(usb_hid_host_stats_t *out);
 /* Queue one standard LED output report for attached boot-protocol keyboards.
  * Does not guess vendor/report-protocol LED layouts. */
 void usb_hid_host_request_keyboard_leds(uint8_t leds);
+
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+/* Queued physical report-protocol Set_Report; only for a descriptor-selected
+ * interface, valid Output/Feature type and bounded 64-byte reports. */
+bool usb_hid_host_request_proxy_set_report(uint8_t address, uint8_t iface,
+                                           uint8_t report_type, uint8_t report_id,
+                                           const uint8_t *data, uint8_t len);
+#endif
