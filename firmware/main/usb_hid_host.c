@@ -16,6 +16,9 @@
 
 #include "hid_report_parser.h"
 #include "hid_descriptor_validate.h"
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+#include "usb_identity.h"
+#endif
 #include "hid_input_merge.h"
 #include "input_state.h"
 #if CONFIG_APP_LINK_SENDER
@@ -55,6 +58,43 @@ static struct {
     bool active;
     uint8_t address, iface;
 } s_proxy_sources[USB_PROXY_MAX_IFACES];
+/* USB HID host returns actual enumerated strings as wchar_t.
+ * Use strict ASCII instead of silently altering an unknown USB string. */
+static bool proxy_copy_ascii(const wchar_t wide[HID_STR_DESC_MAX_LENGTH],
+                             char dst[USB_IDENTITY_NAME_SIZE])
+{
+    for (unsigned i = 0; i < USB_IDENTITY_NAME_SIZE; ++i) {
+        const unsigned long c = (unsigned long)wide[i];
+        if (!c) { dst[i] = 0; return true; }
+        if (c < 0x20 || c > 0x7e) return false;
+        dst[i] = (char)c;
+    }
+    return false;
+}
+static void proxy_send_physical_identity(uint8_t slot, hid_host_device_handle_t dev,
+                                         const hid_host_dev_params_t *p)
+{
+    hid_host_dev_info_t info = {0};
+    if (hid_host_get_device_info(dev, &info) != ESP_OK) {
+        ESP_LOGW(TAG, "physical identity not available at addr=%u", p->addr);
+        return;
+    }
+    usb_physical_identity_t id = {
+        .valid = true, .address = p->addr, .iface = p->iface_num,
+        .vid = info.VID, .pid = info.PID,
+    };
+    if (!proxy_copy_ascii(info.iManufacturer, id.manufacturer) ||
+        !proxy_copy_ascii(info.iProduct, id.product) ||
+        !proxy_copy_ascii(info.iSerialNumber, id.serial)) {
+        ESP_LOGW(TAG, "non-ASCII physical USB strings; retaining bridge identity");
+        return;
+    }
+    uint8_t bytes[USB_IDENTITY_WIRE_MAX] = {0};
+    uint16_t len = 0;
+    if (!usb_identity_encode(&id, bytes, &len) ||
+        !chip_link_proxy_submit_identity(slot, p->addr, p->iface_num, bytes, len))
+        ESP_LOGW(TAG, "physical identity metadata not staged; retaining bridge identity");
+}
 static int proxy_slot_for(uint8_t address, uint8_t iface)
 {
     for (int i = 0; i < USB_PROXY_MAX_IFACES; ++i)
@@ -86,6 +126,7 @@ static bool proxy_select_iface(hid_host_device_handle_t handle,
         s_proxy_sources[slot].active = true;
         s_proxy_sources[slot].address = params->addr;
         s_proxy_sources[slot].iface = params->iface_num;
+        proxy_send_physical_identity((uint8_t)slot, handle, params);
         ESP_LOGI(TAG, "native proxy slot %d: addr=%u iface=%u report map=%u B",
                  slot, params->addr, params->iface_num, (unsigned)n);
         return true;
