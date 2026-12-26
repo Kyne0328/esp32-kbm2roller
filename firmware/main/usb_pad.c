@@ -167,6 +167,10 @@ static uint8_t s_cyclone_response[CYCLONE_HID_PAYLOAD_LEN];
 static bool s_cyclone_response_pending;
 static uint8_t s_cyclone_profile_id = 1;
 #if CONFIG_APP_USB_PASSTHROUGH
+/* Native HID report IDs are shared by TinyUSB callbacks and descriptor source. */
+#define PT_REPORT_ID_KBD 1
+#define PT_REPORT_ID_MOUSE 2
+#define PT_REPORT_ID_CONSUMER 3
 static bool s_descriptor_passthrough;
 #endif
 
@@ -596,9 +600,6 @@ bool usb_pad_send(const gamepad_state_t *state)
  * inventing one avoids squatting on somebody else's product ID.
  */
 #define PT_EP_IN            0x81 /* separate identity; endpoint numbering is independent */
-#define PT_REPORT_ID_KBD    1
-#define PT_REPORT_ID_MOUSE  2
-#define PT_REPORT_ID_CONSUMER 3
 
 static const uint8_t s_passthrough_hid_report_desc[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(PT_REPORT_ID_KBD)),
