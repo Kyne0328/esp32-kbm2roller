@@ -305,3 +305,13 @@ The Windows Diagnostics page shows these counters, without exposing raw key
 input or turning the BLE settings link into an input forwarding path. Queue
 overflows explicitly prioritize release/recovery and are not a claim of fully
 lossless delivery under unlimited backpressure.
+
+## Independent native mouse-axis scaling (optional)
+
+Firmware with native USB passthrough exposes `f3641413-00b0-4240-ba50-05ca45bf8abc`,
+a 6-byte characteristic: version 1, selected profile index (0–2), horizontal
+percentage LE16 and vertical percentage LE16. Both gains are validated from
+25 to 400 inclusive; defaults are 100%. Writes require an encrypted BLE
+connection, apply live in generic native HID, and persist when **Save to device**
+is selected. XInput translation and raw single-interface HID proxy reports
+are unaffected. Older firmware without this characteristic continues to work.

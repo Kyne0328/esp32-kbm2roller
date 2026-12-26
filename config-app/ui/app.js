@@ -38,6 +38,7 @@
     profile: null,
     actions: null,
     actionTiming: null,
+    nativeAxes: null,
     captureAction: null,
     selectedProfile: 1,
     telemetry: null,
@@ -54,6 +55,7 @@
     writeRevision: 0,
     actionWriteRevision: 0,
     timingWriteRevision: 0,
+    nativeAxesWriteRevision: 0,
     toastTimer: null
   };
 
@@ -463,6 +465,7 @@
     $("lab-import").disabled = !state.connected || !state.profile;
     renderActionBindings();
     renderActionTiming();
+    renderNativeAxes();
     renderProfileBackup();
     renderNativeProxy();
     renderOta();
@@ -512,6 +515,7 @@
       : "Requires firmware / BLE config v4";
     /* Generic form enabling above must not override characteristic support. */
     renderActionTiming();
+    renderNativeAxes();
   }
 
   function updateInfoUi() {
@@ -798,6 +802,7 @@
       state.profile = profile;
       state.actions = await invoke("read_action_bindings", { index });
       state.actionTiming = await invoke("read_action_timing", { index });
+      state.nativeAxes = await invoke("read_native_axes", { index });
       state.captureAction = null;
       state.selectedProfile = index;
       syncProfileToForm();
@@ -839,6 +844,7 @@
       state.profile = null;
       state.actions = null;
       state.actionTiming = null;
+      state.nativeAxes = null;
       updateConnectionUi();
     } finally {
       state.connecting = false;
@@ -978,6 +984,73 @@
   }
 
 
+
+  function renderNativeAxes() {
+    const ready = Boolean(state.connected && state.nativeAxes);
+    const axes = state.nativeAxes;
+    $("native-scale-support").textContent = !state.connected
+      ? "Connect to check native mouse scaling support."
+      : !ready ? "Update the pad firmware for independent native mouse scaling."
+      : PROFILE_NAMES[state.selectedProfile] +
+        " profile · applies live in generic native HID; Save to device persists.";
+    for (const [axis, field] of [["x", "x_percent"], ["y", "y_percent"]]) {
+      const control = $("native-scale-" + axis);
+      const value = axes?.[field];
+      control.disabled = !ready;
+      if (value !== undefined) control.value = String(value);
+      $("native-scale-" + axis + "-value").textContent =
+        value === undefined ? "—" : value + "%";
+    }
+  }
+
+  function enqueueNativeAxesWrite(scale) {
+    const epoch = state.writeEpoch;
+    const revision = ++state.nativeAxesWriteRevision;
+    const snapshot = { ...scale };
+    const operation = state.writeChain.then(async () => {
+      if (!state.connected || epoch !== state.writeEpoch ||
+          revision !== state.nativeAxesWriteRevision) return false;
+      await invoke("write_native_axes", { scale: snapshot });
+      if (epoch !== state.writeEpoch) return false;
+      state.unsaved = true;
+      updateConnectionUi();
+      return true;
+    });
+    state.writeChain = operation.catch(() => {});
+    return operation;
+  }
+
+  function wireNativeAxes() {
+    for (const [axis, field] of [["x", "x_percent"], ["y", "y_percent"]]) {
+      const control = $("native-scale-" + axis);
+      control.addEventListener("input", () => {
+        $("native-scale-" + axis + "-value").textContent = control.value + "%";
+      });
+      control.addEventListener("change", async () => {
+        if (!state.nativeAxes) return;
+        const before = { ...state.nativeAxes };
+        const next = Number(control.value);
+        if (!Number.isInteger(next) || next < 25 || next > 400) {
+          renderNativeAxes();
+          return;
+        }
+        state.nativeAxes[field] = next;
+        const revision = state.nativeAxesWriteRevision + 1;
+        try {
+          const written = await enqueueNativeAxesWrite(state.nativeAxes);
+          if (written) showToast("Native mouse scaling updated. Save to device to persist.");
+        } catch (error) {
+          if (state.nativeAxesWriteRevision === revision &&
+              state.nativeAxes?.index === before.index) {
+            state.nativeAxes = before;
+          }
+          showToast(errorMessage(error), true);
+        }
+        renderNativeAxes();
+      });
+    }
+    renderNativeAxes();
+  }
 
   function renderNativeProxy() {
     const p = state.proxyStatus;
@@ -1371,7 +1444,8 @@
       profile: { ...state.profile, bindings: state.profile.bindings.slice() },
       actions: state.actions
         ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
-      actionTiming: state.actionTiming ? { ...state.actionTiming } : null
+      actionTiming: state.actionTiming ? { ...state.actionTiming } : null,
+      nativeAxes: state.nativeAxes ? { ...state.nativeAxes } : null
     };
     if (bundle.profile.index !== state.selectedProfile)
       throw Error("Profile selection changed during export.");
@@ -1399,8 +1473,10 @@
                  bindings: raw.profile.bindings.slice() },
       actions: state.actions,
       timing: state.actionTiming,
+      nativeAxes: state.nativeAxes,
       haveActions: false,
-      haveTiming: false
+      haveTiming: false,
+      haveNativeAxes: false
     };
     if (raw.actions !== null && raw.actions !== undefined) {
       if (!state.actions || !Array.isArray(raw.actions.bindings) ||
@@ -1426,6 +1502,15 @@
       next.timing = { ...raw.actionTiming, index: state.selectedProfile };
       next.haveTiming = true;
     }
+    if (raw.nativeAxes !== null && raw.nativeAxes !== undefined) {
+      if (!state.nativeAxes || typeof raw.nativeAxes !== "object" ||
+          !["x_percent", "y_percent"].every(field =>
+            Number.isInteger(raw.nativeAxes[field]) &&
+            raw.nativeAxes[field] >= 25 && raw.nativeAxes[field] <= 400))
+        throw Error("The connected firmware does not support this native axis configuration.");
+      next.nativeAxes = { ...raw.nativeAxes, index: state.selectedProfile };
+      next.haveNativeAxes = true;
+    }
     return next;
   }
 
@@ -1438,9 +1523,11 @@
     const before = {
       profile: { ...state.profile, bindings: state.profile.bindings.slice() },
       actions: state.actions ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
-      timing: state.actionTiming ? { ...state.actionTiming } : null
+      timing: state.actionTiming ? { ...state.actionTiming } : null,
+      nativeAxes: state.nativeAxes ? { ...state.nativeAxes } : null
     };
     let profileWritten = false, actionsWritten = false, timingWritten = false;
+    let nativeAxesWritten = false;
     try {
       await invoke("write_profile", { profile: next.profile });
       profileWritten = true;
@@ -1452,20 +1539,27 @@
         await invoke("write_action_timing", { timing: next.timing });
         timingWritten = true;
       }
+      if (next.haveNativeAxes) {
+        await invoke("write_native_axes", { scale: next.nativeAxes });
+        nativeAxesWritten = true;
+      }
       if (epoch !== state.writeEpoch) throw Error("The BLE session changed.");
       state.profile = next.profile;
       state.actions = next.actions;
       state.actionTiming = next.timing;
+      state.nativeAxes = next.nativeAxes;
       state.unsaved = true;
       syncProfileToForm();
       renderActionBindings();
       renderActionTiming();
+      renderNativeAxes();
       updateConnectionUi();
       showToast("Profile imported live. Save to device to persist.");
     } catch (error) {
       let restoreFailed = false;
       if (epoch === state.writeEpoch) {
         for (const [written, command, value] of [
+          [nativeAxesWritten, "write_native_axes", {scale: before.nativeAxes}],
           [timingWritten, "write_action_timing", {timing: before.timing}],
           [actionsWritten, "write_action_bindings", {actions: before.actions}],
           [profileWritten, "write_profile", {profile: before.profile}]
@@ -1476,9 +1570,11 @@
         state.profile = before.profile;
         state.actions = before.actions;
         state.actionTiming = before.timing;
+        state.nativeAxes = before.nativeAxes;
         syncProfileToForm();
         renderActionBindings();
         renderActionTiming();
+        renderNativeAxes();
         updateConnectionUi();
       }
       throw Error(errorMessage(error) +
@@ -1527,6 +1623,7 @@
     wireLab();
     wireActionBindings();
     wireActionTiming();
+    wireNativeAxes();
     wireProfileBackup();
     wireTrace();
     wireNativeProxy();
@@ -1647,6 +1744,8 @@
         state.profile = await invoke("reset_profile", { index: state.selectedProfile });
         state.actions = await invoke("read_action_bindings", { index: state.selectedProfile });
         state.actionTiming = await invoke("read_action_timing", { index: state.selectedProfile });
+        state.nativeAxes = await invoke("read_native_axes", { index: state.selectedProfile });
+        renderNativeAxes();
         renderActionBindings();
         renderActionTiming();
         state.info = await invoke("get_bridge_info");

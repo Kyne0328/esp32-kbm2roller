@@ -36,7 +36,7 @@ The engine has no access to in-game position, state, wall contact or physics.
 These are user-activated HID key sequences, not guaranteed game actions.
 
 The BLE configuration application supports live per-profile action keybindings and
-the master enable switch. Action pulse timings remain build-time options.
+the master enable switch. Action pulse timings have per-profile live BLE controls in current firmware; build-time options remain defaults.
 Do not confuse Input Lab trajectory previews with device-level movement output.
 
 Host-side regression test: `bash scripts/test-native.sh`.

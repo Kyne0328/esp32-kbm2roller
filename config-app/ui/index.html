@@ -253,6 +253,24 @@
           <p class="field-hint">Requires both chips to have proxy firmware and the optional second UART wire. Changes take effect after native USB re-enumeration. The proxy keeps the bridge's own USB identity and does not support arbitrary vendor drivers.</p>
           <button id="native-refresh" class="button button-secondary" type="button" disabled>Refresh status</button>
         </article>
+        <article class="panel">
+          <div class="panel-heading"><div>
+            <span class="panel-kicker">Generic native HID · Per-profile</span>
+            <h3>Mouse axis scaling</h3>
+            <p>Independent of the XInput mouse-to-stick translator. Raw physical proxy reports are unaffected.</p>
+          </div></div>
+          <label class="control-row" for="native-scale-x">
+            <span><strong>Horizontal sensitivity</strong><small>Relative mouse X movement</small></span>
+            <output id="native-scale-x-value" for="native-scale-x">100%</output>
+          </label>
+          <input id="native-scale-x" class="range native-scale-input" type="range" min="25" max="400" step="5" value="100" disabled />
+          <label class="control-row" for="native-scale-y">
+            <span><strong>Vertical sensitivity</strong><small>Relative mouse Y movement</small></span>
+            <output id="native-scale-y-value" for="native-scale-y">100%</output>
+          </label>
+          <input id="native-scale-y" class="range native-scale-input" type="range" min="25" max="400" step="5" value="100" disabled />
+          <p id="native-scale-support" role="status" class="field-hint">Connect to check native mouse scaling support.</p>
+        </article>
       </section>
 
       <section id="view-actions" class="view" aria-labelledby="actions-title">

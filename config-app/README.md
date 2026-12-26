@@ -10,6 +10,7 @@ Windows desktop configurator for the `s3pad` firmware. The wired Cyclone 2 XInpu
 - Radial right-stick response curve
 - ADS sensitivity and blend time
 - Mouse 1-5 and keyboard button mappings
+- Independent native HID mouse X/Y scaling (25–400%) via the Native HID screen
 - Per-profile single-button native movement-action keys (F6-F10 defaults; editable
   keyboard buttons or Mouse 4/5), master switch, and one-click reset
 - Wheel up/down mappings and pulse duration
