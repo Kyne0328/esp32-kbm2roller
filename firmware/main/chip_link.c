@@ -21,6 +21,9 @@
 #include "sdkconfig.h"
 #if CONFIG_APP_LINK_BACKCHANNEL
 #include "link_management.h"
+#if CONFIG_APP_USB_PROXY
+#include "link_proxy_transport.h"
+#endif
 #endif
 
 #if CONFIG_APP_LINK_RECEIVER || CONFIG_APP_LINK_SENDER
@@ -52,11 +55,16 @@ static const char *TAG = "link";
 #define LINK_TYPE_MGMT_REQUEST 0x10 /* versioned internal capabilities query   */
 #define LINK_TYPE_MGMT_REPLY   0x11 /* correlated internal capabilities reply  */
 #define LINK_TYPE_KEYBOARD_LEDS 0x31 /* pad -> input host keyboard LEDs u8         */
+#define LINK_TYPE_PROXY_RAW 0x44 /* host -> pad raw HID report chunks           */
 
 #define LINK_PRESENT_MOUSE    0x01
 #define LINK_PRESENT_KEYBOARD 0x02
 
+#if CONFIG_APP_USB_PROXY
+#define LINK_PAYLOAD_MAX LINK_PROXY_FRAME_LIMIT
+#else
 #define LINK_PAYLOAD_MAX 8
+#endif
 /* sync(2), type, sequence, length, payload, CRC */
 #define LINK_FRAME_MAX   (2 + 1 + 1 + 1 + LINK_PAYLOAD_MAX + 1)
 
@@ -135,6 +143,12 @@ typedef struct {
             uint8_t keys[6];
         } kbd;
         uint16_t consumer;
+#if CONFIG_APP_USB_PROXY
+        struct {
+            uint8_t address, interface_num, length;
+            uint8_t data[64];
+        } raw;
+#endif
     };
 } link_evt_t;
 
@@ -151,6 +165,83 @@ static uint8_t s_tx_seq;
 static volatile uint8_t s_pending_mgmt_id;
 static volatile uint32_t s_management_responses;
 static volatile uint8_t s_peer_capabilities;
+#endif
+
+#if CONFIG_APP_USB_PROXY
+static link_proxy_tx_t s_proxy_tx;
+static uint8_t s_proxy_next_token;
+static uint8_t s_proxy_next_raw_token;
+static volatile bool s_proxy_ack_pending;
+static volatile uint8_t s_proxy_ack_token, s_proxy_ack_code;
+static portMUX_TYPE s_proxy_descriptor_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_proxy_descriptor_bytes[LINK_PROXY_CAPACITY];
+static uint16_t s_proxy_descriptor_length;
+static uint8_t s_proxy_descriptor_kind;
+static volatile bool s_proxy_descriptor_pending;
+bool chip_link_proxy_submit_descriptor(uint8_t address, uint8_t iface,
+                                       const uint8_t *report_desc, uint16_t len)
+{
+    if (!report_desc || !len || len > LINK_PROXY_CAPACITY - 2) return false;
+    taskENTER_CRITICAL(&s_proxy_descriptor_mux);
+    s_proxy_descriptor_bytes[0] = address;
+    s_proxy_descriptor_bytes[1] = iface;
+    memcpy(s_proxy_descriptor_bytes + 2, report_desc, len);
+    s_proxy_descriptor_length = len + 2;
+    s_proxy_descriptor_kind = LINK_PROXY_KIND_DESCRIPTOR;
+    s_proxy_descriptor_pending = true;
+    taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
+    return true;
+}
+void chip_link_proxy_submit_detach(uint8_t address, uint8_t iface)
+{
+    taskENTER_CRITICAL(&s_proxy_descriptor_mux);
+    s_proxy_descriptor_bytes[0] = address;
+    s_proxy_descriptor_bytes[1] = iface;
+    s_proxy_descriptor_length = 2;
+    s_proxy_descriptor_kind = LINK_PROXY_KIND_DETACH;
+    s_proxy_descriptor_pending = true;
+    taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
+}
+bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
+                                const uint8_t *data, uint8_t len)
+{
+    if (!s_tx_queue || !data || !len || len > 64) return false;
+    link_evt_t event = {.type = LINK_TYPE_PROXY_RAW};
+    event.raw.address = address;
+    event.raw.interface_num = iface;
+    event.raw.length = len;
+    memcpy(event.raw.data, data, len);
+    if (xQueueSend(s_tx_queue, &event, 0) != pdTRUE) {
+        ++s_dropped;
+        return false;
+    }
+    return true;
+}
+static void proxy_send_snapshot_tick(int64_t now)
+{
+    if (s_proxy_ack_pending) {
+        uint8_t ack[2] = {s_proxy_ack_token, s_proxy_ack_code};
+        s_proxy_ack_pending = false;
+        (void)link_proxy_tx_ack(&s_proxy_tx, ack, sizeof(ack));
+    }
+    if (!s_proxy_tx.state && s_proxy_descriptor_pending) {
+        uint8_t buffer[LINK_PROXY_CAPACITY];
+        uint16_t length;
+        uint8_t kind;
+        taskENTER_CRITICAL(&s_proxy_descriptor_mux);
+        length = s_proxy_descriptor_length;
+        kind = s_proxy_descriptor_kind;
+        memcpy(buffer, s_proxy_descriptor_bytes, length);
+        s_proxy_descriptor_pending = false;
+        taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
+        (void)link_proxy_tx_start(&s_proxy_tx, ++s_proxy_next_token,
+                                  kind, 0, buffer, length);
+    }
+    uint8_t type, payload[LINK_PROXY_FRAME_LIMIT], len;
+    if (link_proxy_tx_poll(&s_proxy_tx, (uint32_t)(now / 1000),
+                           &type, payload, &len))
+        (void)frame_send(type, payload, len);
+}
 #endif
 static uint8_t s_latest_mouse_buttons;
 static uint8_t s_latest_keyboard_mods;
@@ -325,8 +416,11 @@ static void sender_task(void *arg)
         link_evt_t evt;
         /* Wake either on an event or on the keepalive deadline, whichever comes first. */
         if (xQueueReceive(s_tx_queue, &evt,
-                          s_mouse_backlog_pending ? pdMS_TO_TICKS(1)
-                                                  : pdMS_TO_TICKS(LINK_KEEPALIVE_MS)) == pdTRUE) {
+                          s_mouse_backlog_pending
+#if CONFIG_APP_USB_PROXY
+                            || s_proxy_tx.state || s_proxy_descriptor_pending
+#endif
+                            ? pdMS_TO_TICKS(1) : pdMS_TO_TICKS(LINK_KEEPALIVE_MS)) == pdTRUE) {
             if (evt.type == LINK_TYPE_MOUSE) {
                 uint8_t p[6];
                 p[0] = evt.mouse.buttons;
@@ -336,6 +430,26 @@ static void sender_task(void *arg)
                 p[4] = (uint8_t)((evt.mouse.dy >> 8) & 0xff);
                 p[5] = (uint8_t)evt.mouse.wheel;
                 frame_send(LINK_TYPE_MOUSE, p, sizeof(p));
+
+#if CONFIG_APP_USB_PROXY
+            } else if (evt.type == LINK_TYPE_PROXY_RAW) {
+                /* Limit source reports to 64 bytes, matching the Full-Speed HID
+                 * endpoint used by the pad. Each chunk carries an offset, and
+                 * the pad reassembles only sequential chunks for one source. */
+                const uint8_t serial = ++s_proxy_next_raw_token;
+                for (uint8_t off = 0; off < evt.raw.length;) {
+                    const uint8_t n = (evt.raw.length - off > LINK_PROXY_FRAME_LIMIT - 6)
+                                        ? LINK_PROXY_FRAME_LIMIT - 6
+                                        : (uint8_t)(evt.raw.length - off);
+                    uint8_t chunk[LINK_PROXY_FRAME_LIMIT] = {
+                        evt.raw.address, evt.raw.interface_num, serial,
+                        evt.raw.length, off, n
+                    };
+                    memcpy(chunk + 6, evt.raw.data + off, n);
+                    (void)frame_send(LINK_TYPE_PROXY_RAW, chunk, (uint8_t)(n + 6));
+                    off += n;
+                }
+#endif
             } else if (evt.type == LINK_TYPE_CONSUMER) {
                 const uint8_t cp[2] = {(uint8_t)evt.consumer,
                                        (uint8_t)(evt.consumer >> 8)};
@@ -360,6 +474,9 @@ static void sender_task(void *arg)
         }
 
         int64_t now = esp_timer_get_time();
+#if CONFIG_APP_USB_PROXY
+        proxy_send_snapshot_tick(now);
+#endif
 #if CONFIG_APP_LINK_BACKCHANNEL
         if (now - last_management_us >= 2000000) {
             last_management_us = now;
@@ -481,6 +598,12 @@ static void backchannel_receive_task(void *arg)
                         ESP_LOGI(TAG, "pad capabilities 0x%02x, reply %" PRIu32,
                                  response.capabilities, s_management_responses);
                     }
+#if CONFIG_APP_USB_PROXY
+                } else if (type == LINK_PROXY_TYPE_ACK && len == 2) {
+                    s_proxy_ack_token = payload[0];
+                    s_proxy_ack_code = payload[1];
+                    s_proxy_ack_pending = true;
+#endif
 #if CONFIG_APP_USB_HID_HOST
                 } else if (type == LINK_TYPE_KEYBOARD_LEDS && len == 1) {
                     usb_hid_host_request_keyboard_leds(payload[0] & 0x1fu);
@@ -508,6 +631,14 @@ static uint32_t s_crc_errors; /* only the real receive path counts these */
 static uint32_t s_seq_gap_events;
 static bool s_have_rx_seq;
 static uint8_t s_expected_rx_seq;
+#endif
+
+#if CONFIG_APP_USB_PROXY
+static link_proxy_rx_t s_proxy_rx;
+static struct {
+    uint8_t address, iface, token, length, position;
+    uint8_t data[64];
+} s_proxy_raw;
 #endif
 static uint8_t s_peer_present;
 #if CONFIG_APP_LINK_BACKCHANNEL
@@ -666,6 +797,57 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
     }
 #endif
 
+
+#if CONFIG_APP_USB_PROXY
+    case LINK_PROXY_TYPE_BEGIN:
+    case LINK_PROXY_TYPE_DATA:
+    case LINK_PROXY_TYPE_END: {
+        mark_valid_frame(seq);
+        uint8_t ack[2] = {0};
+        const link_proxy_result_t result =
+            link_proxy_rx_feed(&s_proxy_rx, type, p, len, ack);
+        if (type == LINK_PROXY_TYPE_END) {
+            if (result == LINK_PROXY_READY) {
+                if (s_proxy_rx.kind == LINK_PROXY_KIND_DESCRIPTOR &&
+                    s_proxy_rx.length > 2) {
+                    if (!usb_pad_proxy_descriptor_received(
+                            s_proxy_rx.data[0], s_proxy_rx.data[1],
+                            s_proxy_rx.data + 2, s_proxy_rx.length - 2))
+                        ack[1] = LINK_PROXY_ACK_INVALID;
+                } else if (s_proxy_rx.kind == LINK_PROXY_KIND_DETACH &&
+                           s_proxy_rx.length == 2) {
+                    usb_pad_proxy_detached(s_proxy_rx.data[0], s_proxy_rx.data[1]);
+                } else ack[1] = LINK_PROXY_ACK_INVALID;
+            }
+            if (!reverse_enqueue(LINK_PROXY_TYPE_ACK, ack, sizeof(ack)))
+                ESP_LOGW(TAG, "proxy snapshot ACK queue overflow");
+        }
+        break;
+    }
+    case LINK_TYPE_PROXY_RAW: {
+        if (len < 7 || p[5] != len - 6 || p[3] > sizeof(s_proxy_raw.data) ||
+            (unsigned)p[4] + p[5] > p[3]) return;
+        mark_valid_frame(seq);
+        if (!p[4]) {
+            s_proxy_raw.address = p[0];
+            s_proxy_raw.iface = p[1];
+            s_proxy_raw.token = p[2];
+            s_proxy_raw.length = p[3];
+            s_proxy_raw.position = 0;
+        }
+        if (p[0] != s_proxy_raw.address || p[1] != s_proxy_raw.iface ||
+            p[2] != s_proxy_raw.token || p[4] != s_proxy_raw.position)
+            return;
+        memcpy(s_proxy_raw.data + p[4], p + 6, p[5]);
+        s_proxy_raw.position += p[5];
+        if (s_proxy_raw.position == s_proxy_raw.length) {
+            (void)usb_pad_proxy_raw_input(s_proxy_raw.address, s_proxy_raw.iface,
+                                           s_proxy_raw.data, s_proxy_raw.length);
+            s_proxy_raw.length = s_proxy_raw.position = 0;
+        }
+        break;
+    }
+#endif
     case LINK_TYPE_HOST_STATS:
         if (len != 8) return;
         mark_valid_frame(seq);
