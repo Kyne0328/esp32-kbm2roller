@@ -339,7 +339,6 @@ fn decode_native_proxy_status(bytes: &[u8]) -> Result<NativeProxyStatus, String>
     })
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 struct OtaStatus {
     state: u8,
@@ -359,9 +358,14 @@ fn decode_ota_status(payload: &[u8]) -> Result<OtaStatus, String> {
     if payload.len() != 20 || payload[0] != 1 || payload[1] > 3 {
         return Err("unsupported OTA status from device".to_string());
     }
-    let read32 = |offset: usize| u32::from_le_bytes([
-        payload[offset], payload[offset + 1], payload[offset + 2], payload[offset + 3]
-    ]);
+    let read32 = |offset: usize| {
+        u32::from_le_bytes([
+            payload[offset],
+            payload[offset + 1],
+            payload[offset + 2],
+            payload[offset + 3],
+        ])
+    };
     Ok(OtaStatus {
         state: payload[1],
         error: payload[2],
@@ -373,9 +377,14 @@ fn decode_ota_status(payload: &[u8]) -> Result<OtaStatus, String> {
     })
 }
 async fn read_ota_from(conn: &BleConnection) -> Result<OtaStatus, String> {
-    let ch = conn.ota_control.as_ref()
+    let ch = conn
+        .ota_control
+        .as_ref()
         .ok_or_else(|| "OTA is not available on this firmware".to_string())?;
-    let bytes = conn.peripheral.read(ch).await
+    let bytes = conn
+        .peripheral
+        .read(ch)
+        .await
         .map_err(|e| format!("cannot read firmware update status: {e}"))?;
     decode_ota_status(&bytes)
 }
@@ -383,13 +392,17 @@ async fn ota_command(conn: &BleConnection, op: u8, payload: &[u8]) -> Result<(),
     if payload.len() > 18 {
         return Err("OTA control payload exceeds BLE characteristic limit".to_string());
     }
-    let ch = conn.ota_control.as_ref()
+    let ch = conn
+        .ota_control
+        .as_ref()
         .ok_or_else(|| "firmware OTA control characteristic is missing".to_string())?;
     let mut bytes = [0u8; 20];
     bytes[0] = 1;
     bytes[1] = op;
     bytes[2..2 + payload.len()].copy_from_slice(payload);
-    conn.peripheral.write(ch, &bytes, WriteType::WithResponse).await
+    conn.peripheral
+        .write(ch, &bytes, WriteType::WithResponse)
+        .await
         .map_err(|e| format!("OTA operation {op} rejected: {e}"))
 }
 #[derive(Debug, Clone, Serialize)]
@@ -1075,11 +1088,12 @@ async fn read_transport_diagnostics(
     Ok(Some(diagnostics))
 }
 
-
 #[tauri::command]
 async fn read_ota_status(state: State<'_, AppState>) -> Result<Option<OtaStatus>, String> {
     let guard = state.connection.lock().await;
-    let conn = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let conn = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     if conn.ota_control.is_none() || conn.ota_data.is_none() {
         return Ok(None);
     }
@@ -1096,18 +1110,26 @@ async fn upload_ota_image(
         return Err("Select an ESP32 application .bin that fits the OTA partition".to_string());
     }
     let guard = state.connection.lock().await;
-    let conn = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
-    let data_ch = conn.ota_data.as_ref()
+    let conn = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let data_ch = conn
+        .ota_data
+        .as_ref()
         .ok_or_else(|| "the device does not support BLE OTA image delivery".to_string())?;
     let status = read_ota_from(conn).await?;
     if !status.physical_confirmed {
-        return Err("Hold the device's physical OTA confirmation button before starting".to_string());
+        return Err(
+            "Hold the device's physical OTA confirmation button before starting".to_string(),
+        );
     }
     if status.state == 1 || status.state == 2 {
-        return Err("Device has an active or already validated update; abort or reboot first".to_string());
+        return Err(
+            "Device has an active or already validated update; abort or reboot first".to_string(),
+        );
     }
-    let image_len = u32::try_from(image.len())
-        .map_err(|_| "firmware image is too large".to_string())?;
+    let image_len =
+        u32::try_from(image.len()).map_err(|_| "firmware image is too large".to_string())?;
     let digest = Sha256::digest(&image);
     ota_command(conn, 1, &image_len.to_le_bytes()).await?;
     let send_result: Result<(), String> = async {
@@ -1116,27 +1138,36 @@ async fn upload_ota_image(
             let mut packet = Vec::with_capacity(20);
             packet.extend_from_slice(&(offset as u32).to_le_bytes());
             packet.extend_from_slice(block);
-            conn.peripheral.write(data_ch, &packet, WriteType::WithResponse).await
+            conn.peripheral
+                .write(data_ch, &packet, WriteType::WithResponse)
+                .await
                 .map_err(|e| format!("firmware write at offset {offset} failed: {e}"))?;
             if idx % 64 == 0 || offset + block.len() == image.len() {
-                let _ = app.emit("ota-progress", OtaProgress {
-                    sent: offset + block.len(), total: image.len()
-                });
+                let _ = app.emit(
+                    "ota-progress",
+                    OtaProgress {
+                        sent: offset + block.len(),
+                        total: image.len(),
+                    },
+                );
             }
         }
         ota_command(conn, 2, &digest[..16]).await?;
         ota_command(conn, 3, &digest[16..]).await?;
         ota_command(conn, 4, &[]).await?;
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(reason) = send_result {
         let _ = ota_command(conn, 5, &[]).await;
         return Err(reason);
     }
     let status = read_ota_from(conn).await?;
     if status.state != 2 || status.received_bytes != image_len {
-        return Err(format!("device did not validate the complete OTA image; error {}",
-                           status.error));
+        return Err(format!(
+            "device did not validate the complete OTA image; error {}",
+            status.error
+        ));
     }
     Ok(status)
 }
@@ -1144,7 +1175,9 @@ async fn upload_ota_image(
 #[tauri::command]
 async fn abort_ota_update(state: State<'_, AppState>) -> Result<OtaStatus, String> {
     let guard = state.connection.lock().await;
-    let conn = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let conn = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     ota_command(conn, 5, &[]).await?;
     read_ota_from(conn).await
 }
