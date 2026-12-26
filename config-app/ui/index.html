@@ -240,7 +240,7 @@
           <div class="select-row"><label for="native-backend">Backend</label>
             <select id="native-backend" disabled>
               <option value="generic">Generic merged keyboard and mouse</option>
-              <option value="proxy">Raw physical HID report proxy (one interface)</option>
+              <option value="proxy">Raw physical HID report proxy (up to two compatible interfaces)</option>
             </select>
           </div>
           <p id="native-backend-support" role="status" class="field-hint">Connect a compatible device to configure proxy output.</p>
@@ -250,7 +250,7 @@
             <div><dt>Report descriptor</dt><dd id="native-proxy-descriptor">—</dd></div>
             <div><dt>Dropped reports</dt><dd id="native-proxy-drops">—</dd></div>
           </dl>
-          <p class="field-hint">Requires both chips to have proxy firmware and the optional second UART wire. Changes take effect after native USB re-enumeration. The proxy keeps the bridge's own USB identity and does not support arbitrary vendor drivers.</p>
+          <p class="field-hint">Requires matching two-wire proxy firmware on both ESP32-S3 boards. Supports a maximum of two compatible Full-Speed HID interfaces with bounded report descriptors; USB identity changes require re-enumeration. Vendor-specific interfaces, arbitrary USB configurations and bulk/isochronous endpoints remain unsupported.</p>
           <button id="native-refresh" class="button button-secondary" type="button" disabled>Refresh status</button>
         </article>
         <article class="panel">
@@ -626,6 +626,23 @@
             <button id="trace-clear" class="button button-secondary" type="button" disabled>Clear capture</button>
           </div>
           <p class="field-hint">Hold the configured physical confirmation button while pressing Start recording. Captures remain readable for up to two minutes on the same BLE connection. Stop then export before disconnecting. The 256-record buffer overwrites old entries; USB reports are queued, not confirmed bus-delivered.</p>
+        </article>
+        <article class="panel trace-panel" aria-labelledby="timeline-title">
+          <div class="panel-heading"><div>
+            <span class="panel-kicker">Native HID · Physically confirmed</span>
+            <h3 id="timeline-title">On-device diagnostic replay</h3>
+            <p>Capture a short, physical keyboard/mouse sequence and reproduce it once through native HID. This never accepts uploaded input events or changes the controller translator.</p>
+          </div></div>
+          <p id="timeline-status" role="status" aria-live="polite">Connect to a bridge to check diagnostic replay support.</p>
+          <div class="backup-actions">
+            <button id="timeline-record" class="button button-primary" type="button" disabled>Capture sequence</button>
+            <button id="timeline-stop" class="button button-secondary" type="button" disabled>Finish capture</button>
+            <button id="timeline-play" class="button button-secondary" type="button" disabled>Replay once</button>
+            <button id="timeline-cancel" class="button button-secondary" type="button" disabled>Stop replay</button>
+            <button id="timeline-clear" class="button button-secondary" type="button" disabled>Clear sequence</button>
+            <button id="timeline-refresh" class="button button-secondary" type="button" disabled>Refresh</button>
+          </div>
+          <p class="field-hint">For capture and playback, hold the pad's physical confirmation button. Replay requires native HID mode, no held physical keys/buttons, and an active BLE session. It stops on physical input, USB disconnect, mode changes, or BLE disconnect. Maximum 128 states or 5 seconds; never loops, and releases keys when finished.</p>
         </article>
         <article class="panel protocol-panel" aria-labelledby="transport-health-title">
           <div>

@@ -44,6 +44,8 @@
     telemetry: null,
     diagnosticsPending: false,
     traceStatus: null,
+    timelineStatus: null,
+    timelinePending: false,
     proxyStatus: null,
     otaStatus: null,
     otaUploading: false,
@@ -469,11 +471,14 @@
     renderProfileBackup();
     renderNativeProxy();
     renderOta();
+    renderTimeline();
     if (!state.connected) {
       state.traceStatus = null;
+      state.timelineStatus = null;
       state.proxyStatus = null;
       state.otaStatus = null;
       renderTraceStatus();
+      renderTimeline();
       renderOta();
       renderNativeProxy();
     }
@@ -865,6 +870,7 @@
     state.info = null;
     state.profile = null;
     state.actions = null;
+    state.timelineStatus = null;
       state.actionTiming = null;
     state.captureAction = null;
     state.unsaved = false;
@@ -1066,7 +1072,8 @@
     $("native-proxy-active").textContent = !p ? "—" : p.active ? "Proxy active" :
       p.requested ? "Requested (awaiting native USB)" : "Generic native HID";
     $("native-proxy-interface").textContent = !p?.available ? "—" :
-      String(p.address) + " / " + String(p.interface_number);
+      String(p.interface_count) + " of " + String(p.interface_capacity) +
+      " · first " + String(p.address) + " / " + String(p.interface_number);
     $("native-proxy-descriptor").textContent = p?.available
       ? String(p.descriptor_length) + " bytes" : "—";
     $("native-proxy-drops").textContent = p ? p.dropped_reports.toLocaleString() : "—";
@@ -1182,6 +1189,73 @@
       renderOta();
     });
     renderOta();
+  }
+
+  function renderTimeline() {
+    const status = state.timelineStatus;
+    const mode = status?.mode ?? 0;
+    const ready = Boolean(state.connected && status);
+    const nativeReady = Boolean(status?.native_ready);
+    const idle = Boolean(status?.physical_neutral);
+    $("timeline-record").disabled = !ready || !nativeReady || mode === 3;
+    $("timeline-stop").disabled = !ready || mode !== 1;
+    $("timeline-play").disabled = !ready || !nativeReady || !idle ||
+      mode !== 2 || status.count < 2;
+    $("timeline-cancel").disabled = !ready || mode !== 3;
+    $("timeline-clear").disabled = !ready || mode === 3;
+    $("timeline-refresh").disabled = !state.connected;
+    const label = ["Empty", "Capturing", "Ready", "Replaying"][mode] || "Unknown";
+    $("timeline-status").textContent = !state.connected
+      ? "Connect to configure diagnostic replay."
+      : !status ? "This firmware has no diagnostic replay service."
+      : label + " · " + status.count + "/128 captured states · " +
+        (status.duration_ms / 1000).toFixed(2) + " s · " +
+        (nativeReady ? "Native USB connected" : "Native USB not ready") +
+        (idle ? "" : " · Physical input active");
+  }
+
+  async function refreshTimeline() {
+    if (!state.connected || state.timelinePending) {
+      if (!state.connected) { state.timelineStatus = null; renderTimeline(); }
+      return;
+    }
+    state.timelinePending = true;
+    try {
+      state.timelineStatus = await invoke("get_diagnostic_timeline");
+    } catch (error) {
+      state.timelineStatus = null;
+      showToast("Cannot read diagnostic timeline: " + errorMessage(error), true);
+    } finally {
+      state.timelinePending = false;
+      renderTimeline();
+    }
+  }
+
+  function wireTimeline() {
+    for (const [id, command, message] of [
+      ["timeline-record", 1, "Physical sequence recording started."],
+      ["timeline-stop", 2, "Sequence captured in device RAM."],
+      ["timeline-play", 3, "Diagnostic sequence playback started."],
+      ["timeline-cancel", 4, "Diagnostic playback stopped."],
+      ["timeline-clear", 5, "Recorded sequence cleared."]
+    ]) {
+      $(id).addEventListener("click", async () => {
+        if (!state.connected || state.timelinePending) return;
+        state.timelinePending = true;
+        $(id).disabled = true;
+        try {
+          state.timelineStatus = await invoke("control_diagnostic_timeline", { command });
+          showToast(message);
+        } catch (error) {
+          showToast(errorMessage(error), true);
+        } finally {
+          state.timelinePending = false;
+          renderTimeline();
+        }
+      });
+    }
+    $("timeline-refresh").addEventListener("click", () => { void refreshTimeline(); });
+    renderTimeline();
   }
 
   function renderTraceStatus() {
@@ -1634,6 +1708,7 @@
     wireNativeAxes();
     wireProfileBackup();
     wireTrace();
+    wireTimeline();
     wireNativeProxy();
     wireOta();
     updateCurve();
@@ -1648,6 +1723,7 @@
         if (button.dataset.view === "diagnostics") {
           refreshTransportDiagnostics();
           void refreshTraceStatus();
+          void refreshTimeline();
         }
         if (button.dataset.view !== "actions") {
           state.captureAction = null;
@@ -1813,6 +1889,12 @@
     scanDevices(false, true).catch(() => {});
     /* Low-rate, read-only BLE polling. No serial COM port or high-rate USB traffic. */
     setInterval(refreshTransportDiagnostics, 3000);
+    setInterval(() => {
+      if (state.connected && $("view-diagnostics").classList.contains("is-visible") &&
+          state.timelineStatus &&
+          (state.timelineStatus.mode === 1 || state.timelineStatus.mode === 3))
+        void refreshTimeline();
+    }, 1200);
   }
 
   bootstrap();
