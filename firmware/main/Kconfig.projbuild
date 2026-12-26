@@ -318,6 +318,22 @@ menu "HID bridge (application configuration)"
             This is deliberately far below the 1 kHz mapper rate so configuration traffic
             does not become a second latency-sensitive data path.
 
+    config APP_OTA_DELIVERY
+        bool "Enable physical-confirmed BLE OTA image delivery (requires dual OTA slots)"
+        depends on APP_USB_PAD && APP_BLE_CONFIG
+        default n
+        help
+            Firmware uses inactive OTA slot, SHA256 transfer digest, ESP-IDF
+            OTA image validation, and a physical GPIO hold at BEGIN. Configure
+            the dual-slot partition layout and bootloader rollback first.
+            This is not enabled for the ordinary single-app build.
+
+    config APP_OTA_CONFIRM_GPIO
+        int "GPIO with button held low to authorize starting a BLE firmware update"
+        depends on APP_OTA_DELIVERY
+        range 0 18
+        default 0
+
     config APP_USB_HID_HOST
         bool "USB host role: read a keyboard and a mouse over USB"
         depends on SOC_USB_OTG_SUPPORTED

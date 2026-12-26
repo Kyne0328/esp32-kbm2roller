@@ -19,6 +19,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#if CONFIG_APP_OTA_DELIVERY
+#include "ota_ble.h"
+#endif
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
 #include "esp_ota_ops.h"
 #endif
@@ -236,6 +239,9 @@ void app_main(void)
     ESP_LOGW(TAG, "pad selftest enabled - input mapping is INACTIVE");
 #endif
 
+#if CONFIG_APP_OTA_DELIVERY
+    ESP_ERROR_CHECK(ota_ble_init());
+#endif
 #if CONFIG_APP_BLE_CONFIG
     /* The mapper initializes the runtime profile store. Register the config service only
      * afterwards so its first read always sees a valid profile snapshot. Advertising starts
