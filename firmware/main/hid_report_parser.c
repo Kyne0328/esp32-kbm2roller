@@ -234,6 +234,19 @@ bool hid_report_layout_parse(const uint8_t *desc, size_t len, hid_report_layout_
                             hid_parsed_mouse_t *m = mouse_for(out, g.report_id);
                             if (m) set_field(&m->buttons[usage - 1], off, g.report_size,
                                              g.logical_min);
+                        } else if (g.usage_page == HID_USAGE_PAGE_KEYBOARD &&
+                                   g.report_size == 1 && l.have_range &&
+                                   l.usage_min >= 0x04 && l.usage_max < 0xE0 &&
+                                   l.usage_max >= l.usage_min) {
+                            hid_parsed_keyboard_t *k = keyboard_for(out, g.report_id);
+                            if (k && !k->bitmap_valid) {
+                                k->bitmap_valid = true;
+                                k->bitmap_offset = base;
+                                k->bitmap_first_usage = (uint16_t)l.usage_min;
+                                uint32_t range = l.usage_max - l.usage_min + 1u;
+                                k->bitmap_count = (uint16_t)(range < g.report_count
+                                                   ? range : g.report_count);
+                            }
                         } else if (g.usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP) {
                             hid_parsed_mouse_t *m = NULL;
                             if (usage == HID_USAGE_X || usage == HID_USAGE_Y ||
@@ -351,14 +364,14 @@ bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t
         uint16_t base = 0;
         if (!report_matches(k->report_id, report, len, &base)) continue;
 
-        /* Key-array-less layouts (e.g. NKRO bitmaps) are not supported yet.
-         * Never report an empty keyboard for an undecodable packet. */
-        if (!k->key_array_valid || k->key_size == 0 || k->key_size > 16 ||
-            k->key_count == 0 ||
-            (size_t)base + k->key_array_offset +
-                (size_t)k->key_size * k->key_count > len * 8u) {
+        const bool array = k->key_array_valid && k->key_size > 0 &&
+                           k->key_size <= 16 && k->key_count > 0;
+        const bool bitmap = k->bitmap_valid && k->bitmap_count > 0;
+        if ((!array && !bitmap) ||
+            (array && (size_t)base + k->key_array_offset +
+                (size_t)k->key_size * k->key_count > len * 8u) ||
+            (bitmap && (size_t)base + k->bitmap_offset + k->bitmap_count > len * 8u))
             return false;
-        }
         for (uint8_t m = 0; m < 8; m++) {
             if (!field_fits(&k->modifiers[m], base, len)) return false;
         }
@@ -371,14 +384,22 @@ bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t
         }
 
         uint8_t out_keys[HID_PARSED_MAX_KEYS] = {0};
-        for (uint8_t n = 0; n < k->key_count; n++) {
-            uint32_t key = read_bits(report, len,
-                (uint16_t)(base + k->key_array_offset + (uint16_t)n * k->key_size),
-                k->key_size);
-            if ((key >= 0x01 && key <= 0x03) || key > UINT8_MAX) {
-                return false; /* ErrorRollOver or unrepresentable usage: hold old state. */
+        if (array) {
+            for (uint8_t n = 0; n < k->key_count; n++) {
+                uint32_t key = read_bits(report, len,
+                    (uint16_t)(base + k->key_array_offset + (uint16_t)n * k->key_size),
+                    k->key_size);
+                if ((key >= 1 && key <= 3) || key > UINT8_MAX) return false;
+                out_keys[n] = (uint8_t)key;
             }
-            out_keys[n] = (uint8_t)key;
+        } else {
+            uint8_t next = 0;
+            for (uint16_t n = 0; n < k->bitmap_count; n++) {
+                if (!read_bits(report, len, (uint16_t)(base + k->bitmap_offset + n), 1))
+                    continue;
+                if (next == HID_PARSED_MAX_KEYS) return false;
+                out_keys[next++] = (uint8_t)(k->bitmap_first_usage + n);
+            }
         }
 
         *modifiers = mods;

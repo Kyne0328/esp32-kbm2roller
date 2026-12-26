@@ -14,6 +14,7 @@
 #include "usb/usb_host.h"
 
 #include "hid_report_parser.h"
+#include "hid_input_merge.h"
 #include "input_state.h"
 #if CONFIG_APP_LINK_SENDER
 #include "chip_link.h"
@@ -96,46 +97,43 @@ int usb_hid_host_device_count(void)
     return s_open_count;
 }
 
-static bool key_already_present(const uint8_t keys[HID_KEYS_MAX], uint8_t key)
+/* Each interface owns its state; disconnecting one source never releases another. */
+static void merge_physical_sources(hid_merge_result_t *merged)
 {
-    for (int i = 0; i < HID_KEYS_MAX; i++) {
-        if (keys[i] == key) return true;
+    hid_merge_source_t sources[USB_HID_MAX_IFACES] = {0};
+    for (int i = 0; i < USB_HID_MAX_IFACES; i++) {
+        const iface_t *iface = &s_ifaces[i];
+        sources[i].active = iface->in_use;
+        sources[i].keyboard_present = iface->has_keyboard;
+        sources[i].mouse_present = iface->has_mouse;
+        sources[i].modifiers = iface->modifiers;
+        memcpy(sources[i].keys, iface->keys, HID_KEYS_MAX);
+        sources[i].mouse_buttons = iface->mouse_buttons;
     }
-    return false;
+    hid_merge_sources(sources, USB_HID_MAX_IFACES, merged);
 }
-
 static void publish_keyboard_aggregate(void)
 {
-    uint8_t modifiers = 0;
-    uint8_t keys[HID_KEYS_MAX] = {0};
-    int next = 0;
-
-    for (int i = 0; i < USB_HID_MAX_IFACES; i++) {
-        const iface_t *it = &s_ifaces[i];
-        if (!it->in_use || !it->has_keyboard) continue;
-        modifiers |= it->modifiers;
-        for (int k = 0; k < HID_KEYS_MAX; k++) {
-            const uint8_t key = it->keys[k];
-            if (!key || key_already_present(keys, key)) continue;
-            if (next < HID_KEYS_MAX) keys[next++] = key;
+    hid_merge_result_t merged;
+    merge_physical_sources(&merged);
+    input_state_set_keyboard(merged.modifiers, merged.keys);
+#if CONFIG_APP_LINK_SENDER
+    chip_link_send_keyboard(merged.modifiers, merged.keys);
+#endif
+    if (merged.key_limit_reached) {
+        static int64_t last_warn_us;
+        int64_t now = esp_timer_get_time();
+        if (now - last_warn_us > 1000000) {
+            last_warn_us = now;
+            ESP_LOGW(TAG, "more than six unique physical keys; boot output is limited");
         }
     }
-
-    input_state_set_keyboard(modifiers, keys);
-#if CONFIG_APP_LINK_SENDER
-    chip_link_send_keyboard(modifiers, keys);
-#endif
 }
-
 static uint8_t aggregate_mouse_buttons(void)
 {
-    uint8_t buttons = 0;
-    for (int i = 0; i < USB_HID_MAX_IFACES; i++) {
-        if (s_ifaces[i].in_use && s_ifaces[i].has_mouse) {
-            buttons |= s_ifaces[i].mouse_buttons;
-        }
-    }
-    return buttons;
+    hid_merge_result_t merged;
+    merge_physical_sources(&merged);
+    return merged.mouse_buttons;
 }
 
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_LINK_SENDER
@@ -328,7 +326,8 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
                  params.addr, params.iface_num, had_keyboard, had_mouse);
         free_iface(iface);
 
-        if (had_keyboard) {
+        if (had_keyboard && !service_hotkey()) {
+            /* Unplugging a keyboard must also clear the hotkey edge detector. */
             if (count_keyboard_ifaces() == 0) input_state_set_keyboard_present(false);
             else publish_keyboard_aggregate();
         }

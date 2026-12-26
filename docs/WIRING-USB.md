@@ -501,7 +501,7 @@ two logs read side by side, or `XInputGetState`, are what settle it.
 | buttons, triggers, D-pad | owner's confirmation: **Steam's controller test shows everything correctly** |
 | in a game | owner's confirmation: **Apex Legends plays fine** |
 | stability | input chip's heap 347 404 B (min 346 116 B) over ~24 min |
-| passthrough | `Ctrl+Alt+G` switches identity both ways; details in [`../README.md`](../README.md#passthrough-on-a-hotkey) |
+| passthrough | `Ctrl+Alt+G` switches identity both ways; details in [`../README.md`](../README.md#passthrough-mode) |
 
 Settled by measurement and needing no further checking:
 

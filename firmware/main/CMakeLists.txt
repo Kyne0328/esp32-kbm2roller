@@ -37,7 +37,7 @@ if(CONFIG_APP_USB_PAD)
 endif()
 
 if(CONFIG_APP_USB_HID_HOST)
-    list(APPEND srcs "usb_hid_host.c" "hid_report_parser.c")
+    list(APPEND srcs "usb_hid_host.c" "hid_report_parser.c" "hid_input_merge.c")
     list(APPEND reqs espressif__usb_host_hid usb)
 endif()
 

@@ -80,6 +80,24 @@ int main(void)
     assert(!hid_report_decode_mouse(&layout, mr, 3, &buttons, &dx, &dy, &wheel));
     assert(buttons == 0x11 && dx == 111 && dy == 222 && wheel == 333);
 
+    const uint8_t nkro_desc[] = {
+        0x05,0x01, 0x09,0x06, 0xA1,0x01, 0x85,0x07,
+        0x05,0x07, 0x19,0xE0, 0x29,0xE7, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x08, 0x81,0x02,
+        0x05,0x07, 0x19,0x04, 0x29,0x0B, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x08, 0x81,0x02, 0xC0
+    };
+    assert(hid_report_layout_parse(nkro_desc, sizeof(nkro_desc), &layout));
+    assert(layout.keyboard_count == 1 && layout.keyboards[0].bitmap_valid);
+    const uint8_t nkro[] = {7, 0x02, 0x11};
+    assert(hid_report_decode_keyboard(&layout, nkro, sizeof(nkro), &mods, keys));
+    assert(mods == 2 && keys[0] == 4 && keys[1] == 8);
+    assert(!hid_report_decode_keyboard(&layout, nkro, 2, &mods, keys));
+    assert(keys[0] == 4);
+    const uint8_t overflow_keys[] = {7, 0, 0xff};
+    assert(!hid_report_decode_keyboard(&layout, overflow_keys,
+                                       sizeof(overflow_keys), &mods, keys));
+    assert(keys[0] == 4);
     puts("hid_report_parser tests passed");
     return 0;
 }

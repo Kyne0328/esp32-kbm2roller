@@ -24,6 +24,10 @@ typedef struct {
     uint8_t report_id;
     hid_parsed_field_t modifiers[8];
     bool key_array_valid;
+    bool bitmap_valid;
+    uint16_t bitmap_offset;
+    uint16_t bitmap_first_usage;
+    uint16_t bitmap_count;
     uint16_t key_array_offset;
     uint8_t key_size;
     uint8_t key_count;
