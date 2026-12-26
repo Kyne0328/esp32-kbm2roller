@@ -28,11 +28,13 @@ bool usb_identity_encode(const usb_physical_identity_t *id,
     for (unsigned i = 0; i < 3; ++i)
         if (!field_length(fields[i], &lengths[i])) return false;
     size_t pos = 0;
-    out[pos++] = 1;
+    out[pos++] = 2;
     out[pos++] = (uint8_t)id->vid;
     out[pos++] = (uint8_t)(id->vid >> 8);
     out[pos++] = (uint8_t)id->pid;
     out[pos++] = (uint8_t)(id->pid >> 8);
+    out[pos++] = id->sub_class;
+    out[pos++] = id->protocol;
     for (unsigned i = 0; i < 3; ++i) {
         out[pos++] = lengths[i];
         memcpy(out + pos, fields[i], lengths[i]);
@@ -44,14 +46,16 @@ bool usb_identity_encode(const usb_physical_identity_t *id,
 bool usb_identity_decode(const uint8_t *data, size_t len,
                          usb_physical_identity_t *out)
 {
-    if (!data || !out || len < 8 || len > USB_IDENTITY_WIRE_MAX ||
-        data[0] != 1) return false;
+    if (!data || !out || len < 10 || len > USB_IDENTITY_WIRE_MAX ||
+        data[0] != 2) return false;
     usb_physical_identity_t temp = {0};
     temp.vid = (uint16_t)data[1] | (uint16_t)data[2] << 8;
     temp.pid = (uint16_t)data[3] | (uint16_t)data[4] << 8;
+    temp.sub_class = data[5];
+    temp.protocol = data[6];
     if (!usable_id(&temp)) return false;
     char *fields[3] = {temp.manufacturer, temp.product, temp.serial};
-    size_t pos = 5;
+    size_t pos = 7;
     for (unsigned i = 0; i < 3; ++i) {
         if (pos >= len) return false;
         const unsigned n = data[pos++];

@@ -7,6 +7,7 @@ int main(void)
     usb_physical_identity_t a = {
         .valid = true, .address = 4, .iface = 0,
         .vid = 0x1234, .pid = 0x5678,
+        .sub_class = 1, .protocol = 2,
         .manufacturer = "Attached Mouse Company",
         .product = "Mouse Model 2", .serial = "Real-Unit-002"
     };
@@ -16,6 +17,7 @@ int main(void)
     usb_physical_identity_t b = {0};
     assert(usb_identity_decode(packet, n, &b));
     assert(b.valid && b.vid == a.vid && b.pid == a.pid);
+    assert(b.sub_class == a.sub_class && b.protocol == a.protocol);
     assert(!strcmp(b.manufacturer, a.manufacturer));
     assert(!strcmp(b.product, a.product));
     assert(!strcmp(b.serial, a.serial));
@@ -40,11 +42,11 @@ int main(void)
     ids[0].iface = 3;
     assert(!usb_identity_select(ids, present, addrs, ifaces, &selected));
 
-    packet[0] = 2;
-    assert(!usb_identity_decode(packet, n, &b));
     packet[0] = 1;
+    assert(!usb_identity_decode(packet, n, &b));
+    packet[0] = 2;
     assert(!usb_identity_decode(packet, n - 1, &b));
-    packet[5] = 32;
+    packet[7] = 32;
     assert(!usb_identity_decode(packet, n, &b));
     a.product[0] = 1;
     assert(!usb_identity_encode(&a, packet, &n));

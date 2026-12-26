@@ -864,6 +864,32 @@ static uint8_t proxy_iface_count(void)
            (s_proxy_second_length ? 1u : 0u);
 }
 static bool proxy_present(void) { return proxy_iface_count() != 0; }
+/* Keep HID subclass/protocol of the actual attached report interfaces.
+ * The interface numbers and endpoints are still bridge-generated. */
+static void proxy_refresh_iface_protocols(void)
+{
+    const unsigned first = s_proxy_report_length ? 0u : 1u;
+    const unsigned second = 1u;
+    const bool first_ok = s_proxy_identities[first].valid &&
+        s_proxy_identities[first].address ==
+            (first == 0 ? s_proxy_addr : s_proxy_second_addr) &&
+        s_proxy_identities[first].iface ==
+            (first == 0 ? s_proxy_iface : s_proxy_second_iface);
+    const uint8_t subclass = first_ok ? s_proxy_identities[first].sub_class : 0;
+    const uint8_t protocol = first_ok ? s_proxy_identities[first].protocol : 0;
+    s_proxy_configuration[TUD_CONFIG_DESC_LEN + 6] = subclass;
+    s_proxy_configuration[TUD_CONFIG_DESC_LEN + 7] = protocol;
+    s_proxy_configuration_two[TUD_CONFIG_DESC_LEN + 6] = subclass;
+    s_proxy_configuration_two[TUD_CONFIG_DESC_LEN + 7] = protocol;
+    const bool second_ok = s_proxy_identities[second].valid &&
+        s_proxy_identities[second].address == s_proxy_second_addr &&
+        s_proxy_identities[second].iface == s_proxy_second_iface;
+    const size_t offset = TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN;
+    s_proxy_configuration_two[offset + 6] =
+        second_ok ? s_proxy_identities[second].sub_class : 0;
+    s_proxy_configuration_two[offset + 7] =
+        second_ok ? s_proxy_identities[second].protocol : 0;
+}
 static bool proxy_choose_identity(usb_physical_identity_t *chosen)
 {
     const bool present[2] = {s_proxy_report_length != 0, s_proxy_second_length != 0};
@@ -1230,6 +1256,7 @@ static esp_err_t install_identity(bool passthrough)
     s_descriptor_passthrough = passthrough;
 #if CONFIG_APP_USB_PROXY
     s_proxy_active = passthrough && s_proxy_requested && proxy_present();
+    proxy_refresh_iface_protocols();
     taskENTER_CRITICAL(&s_proxy_lock);
     const bool have_identity = proxy_choose_identity(&s_attached_identity);
     s_proxy_identity_applied = s_proxy_active && s_proxy_identity_requested && have_identity;

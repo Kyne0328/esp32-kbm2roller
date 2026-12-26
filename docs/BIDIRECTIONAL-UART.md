@@ -108,3 +108,7 @@ may work; software requiring custom vendor control transfers, bulk interfaces,
 or exact composite topology will not be fully compatible. Copying a VID/PID
 alone is not a substitute for the device's USB protocol. The behavior requires
 verification with the actual user's peripheral and Windows software.
+
+The metadata snapshot also preserves each physical HID interface's subclass
+and protocol bytes. The output USB interfaces remain bridge-numbered and
+endpoint-limited, so this is still not exact whole-device USB duplication.

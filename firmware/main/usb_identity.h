@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #define USB_IDENTITY_NAME_SIZE 32u
-#define USB_IDENTITY_WIRE_MAX 101u
+#define USB_IDENTITY_WIRE_MAX 103u
 #define USB_IDENTITY_SLOTS 2u
 
 typedef struct {
@@ -16,6 +16,7 @@ typedef struct {
     uint8_t iface;
     uint16_t vid;
     uint16_t pid;
+    uint8_t sub_class, protocol;
     char manufacturer[USB_IDENTITY_NAME_SIZE];
     char product[USB_IDENTITY_NAME_SIZE];
     char serial[USB_IDENTITY_NAME_SIZE];

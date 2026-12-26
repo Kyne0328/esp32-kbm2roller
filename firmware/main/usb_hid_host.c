@@ -82,6 +82,7 @@ static void proxy_send_physical_identity(uint8_t slot, hid_host_device_handle_t 
     usb_physical_identity_t id = {
         .valid = true, .address = p->addr, .iface = p->iface_num,
         .vid = info.VID, .pid = info.PID,
+        .sub_class = p->sub_class, .protocol = p->proto,
     };
     if (!proxy_copy_ascii(info.iManufacturer, id.manufacturer) ||
         !proxy_copy_ascii(info.iProduct, id.product) ||
