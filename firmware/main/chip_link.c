@@ -168,6 +168,8 @@ static volatile uint8_t s_peer_capabilities;
 #endif
 
 #if CONFIG_APP_USB_PROXY
+static bool frame_send(uint8_t type, const uint8_t *payload, uint8_t len);
+static uint8_t s_proxy_stage_buf[LINK_PROXY_CAPACITY];
 static link_proxy_tx_t s_proxy_tx;
 static uint8_t s_proxy_next_token;
 static uint8_t s_proxy_next_raw_token;
@@ -225,17 +227,16 @@ static void proxy_send_snapshot_tick(int64_t now)
         (void)link_proxy_tx_ack(&s_proxy_tx, ack, sizeof(ack));
     }
     if (!s_proxy_tx.state && s_proxy_descriptor_pending) {
-        uint8_t buffer[LINK_PROXY_CAPACITY];
         uint16_t length;
         uint8_t kind;
         taskENTER_CRITICAL(&s_proxy_descriptor_mux);
         length = s_proxy_descriptor_length;
         kind = s_proxy_descriptor_kind;
-        memcpy(buffer, s_proxy_descriptor_bytes, length);
+        memcpy(s_proxy_stage_buf, s_proxy_descriptor_bytes, length);
         s_proxy_descriptor_pending = false;
         taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
         (void)link_proxy_tx_start(&s_proxy_tx, ++s_proxy_next_token,
-                                  kind, 0, buffer, length);
+                                  kind, 0, s_proxy_stage_buf, length);
     }
     uint8_t type, payload[LINK_PROXY_FRAME_LIMIT], len;
     if (link_proxy_tx_poll(&s_proxy_tx, (uint32_t)(now / 1000),
