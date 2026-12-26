@@ -11,8 +11,12 @@ or device-side timing performance.
   transition FIFO, backchannel envelope, descriptor validation, movement actions.
 - Python suite: input trace reconstruction and deterministic offline replay, OTA partition fit/overlap,
   calibration and input statistics.
-- Firmware builds: six original variants plus s3inputbc/s3padbc (opt-in
-  backchannel feature compile) and s3padota (optional OTA partition compile).
+- Firmware builds: all 11 repository variants, including both sides of the
+  two-wire HID proxy and OTA variants. A successful build publishes a
+  per-variant GitHub Actions artifact with app, bootloader, partition table,
+  and flashing metadata. These files are **build outputs**, not certified
+  hardware-ready flashes; flash the matching role and partition layout
+  only after confirming the board and wiring.
 - Windows config app: Rust format and compile, frontend JS checks, packaging.
 - USB descriptor inspection on all s3pad variants.
 

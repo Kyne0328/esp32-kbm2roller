@@ -38,3 +38,15 @@ jobs:
       - name: Validate XInput descriptor
         if: matrix.variant == 's3pad' || matrix.variant == 's3padbc' || matrix.variant == 's3padota' || matrix.variant == 's3padota2'
         run: python3 scripts/check_xinput_descriptor.py "firmware/build.${{ matrix.variant }}"
+      - name: Publish firmware flash files
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-kk-${{ matrix.variant }}-firmware
+          path: |
+            firmware/build.${{ matrix.variant }}/hid_gamepad_bridge.bin
+            firmware/build.${{ matrix.variant }}/bootloader/bootloader.bin
+            firmware/build.${{ matrix.variant }}/partition_table/partition-table.bin
+            firmware/build.${{ matrix.variant }}/flasher_args.json
+            firmware/build.${{ matrix.variant }}/flash_args
+          if-no-files-found: error
+          retention-days: 30
