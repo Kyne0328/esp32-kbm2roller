@@ -10,12 +10,17 @@ Windows desktop configurator for the `s3pad` firmware. The wired Cyclone 2 XInpu
 - Radial right-stick response curve
 - ADS sensitivity and blend time
 - Mouse 1-5 and keyboard button mappings
+- Per-profile single-button native movement-action keys (F6-F10 defaults; editable
+  keyboard buttons or Mouse 4/5), master switch, and one-click reset
 - Wheel up/down mappings and pulse duration
 - Live left/right stick and mouse telemetry
 - Save to NVS and reset-to-firmware-default actions
 
-Slider changes are sent to the ESP32 after a short debounce and take effect immediately. They are
-RAM-only until **Save to device** is pressed.
+Slider changes are sent to the ESP32 after a short debounce and take effect immediately.
+Action keybinds use the optional native-actions BLE characteristic. In controller mode,
+the physical USB keyboard is not directly visible to Windows, so the Actions page also
+provides a keyboard-key picker and dedicated Mouse 4/5 choices for rebinding.
+Changes remain RAM-only until **Save to device** is pressed.
 
 ## Build
 

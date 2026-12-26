@@ -258,3 +258,36 @@ transmitted by this diagnostics pathway. The input board and radio configuration
 are unchanged. The output becomes stale after three seconds without a fresh
 summary. Reports not handled may include intentional vendor-specific HID inputs,
 and are not necessarily malformed USB traffic.
+
+## Native movement-action keybinds (optional, writable)
+
+Firmware with `CONFIG_APP_NATIVE_MOVEMENT_ACTIONS=y`, `APP_USB_PAD=y`, and native
+passthrough enabled advertises GATT characteristic
+`f364140b-00b0-4240-ba50-05ca45bf8abc`.
+
+The value is **8 bytes** (version 1) and can be read and written over an
+encrypted BLE link:
+
+| Offset | Field | Encoding |
+|---:|---|---|
+| 0 | Schema version | Must be `1` |
+| 1 | Profile index | 0 Raw, 1 FPS, 2 Precision |
+| 2 | Master enable | `0` disabled, `1` enabled |
+| 3 | Tap Strafe binding | HID usage or special value |
+| 4 | Neo Strafe binding | HID usage or special value |
+| 5 | Bunny Hop binding | HID usage or special value |
+| 6 | Superglide binding | HID usage or special value |
+| 7 | Mantle Jump binding | HID usage or special value |
+
+Bindings are physical USB HID keyboard usages, `0x00` for unbound, `0x80`
+for Mouse 4, or `0x81` for Mouse 5. Multiple actions cannot share the same
+nonzero binding; WASD, Space, and Escape are reserved to keep physical movement
+and cancellation reliable. Writes update the selected profile in RAM immediately
+and set the existing unsaved flag. **Save to device** stores action mappings
+together with the existing profile data, under a separate NVS key
+`action_keys_1`, preserving the version-8 analog profile schema.
+
+The characteristic is intentionally absent on unsupported firmware. The Windows
+app treats it as optional and disables the Actions binding controls if missing.
+The characteristic configures actions only; it does **not** expose external
+event injection, stored gameplay sequences, or arbitrary HID commands.

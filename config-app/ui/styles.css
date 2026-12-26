@@ -1174,3 +1174,36 @@ select {
 @media (prefers-reduced-motion: reduce) {
   .action-bind { transition: none; }
 }
+
+.action-bind-controls {
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  min-width: 130px;
+}
+.action-picker {
+  width: 150px;
+  max-width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text);
+  padding: 6px;
+  font-size: 12px;
+}
+.action-quickbinds {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: end;
+}
+.action-quickbinds button {
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px;
+  background: var(--bg-raised);
+  font-size: 10px;
+  cursor: pointer;
+}
+.action-quickbinds button:hover { background: var(--accent-dim); }
