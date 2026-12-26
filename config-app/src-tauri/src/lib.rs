@@ -155,9 +155,14 @@ fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, Str
     if data.len() != 20 || data[0] != 1 {
         return Err("unsupported transport diagnostics packet".to_string());
     }
-    let word = |offset: usize| u32::from_le_bytes([
-        data[offset], data[offset + 1], data[offset + 2], data[offset + 3]
-    ]);
+    let word = |offset: usize| {
+        u32::from_le_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ])
+    };
     Ok(TransportDiagnostics {
         link_enabled: data[1] & 0x08 != 0,
         peer_alive: data[1] & 0x01 != 0,
