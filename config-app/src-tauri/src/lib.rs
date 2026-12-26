@@ -403,7 +403,11 @@ fn decode_native_proxy_status(bytes: &[u8]) -> Result<NativeProxyStatus, String>
         interface_number: bytes[3],
         descriptor_length: u16::from_le_bytes([bytes[4], bytes[5]]),
         dropped_reports: u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]),
-        interface_count: if bytes[10] > 0 { bytes[10] } else { u8::from(bytes[1] & 2 != 0) },
+        interface_count: if bytes[10] > 0 {
+            bytes[10]
+        } else {
+            u8::from(bytes[1] & 2 != 0)
+        },
         interface_capacity: if bytes[11] > 0 { bytes[11] } else { 1 },
     })
 }
