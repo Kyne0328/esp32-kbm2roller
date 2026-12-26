@@ -974,6 +974,9 @@ void usb_pad_request_mode(bool passthrough)
  */
 static esp_err_t install_identity(bool passthrough)
 {
+    /* The first completion in a re-enumerated USB session has no prior interval. */
+    __atomic_store_n(&s_usb_last_completion_us, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_usb_completion_interval_us, 0, __ATOMIC_RELAXED);
 #if CONFIG_APP_USB_PASSTHROUGH
     s_descriptor_passthrough = passthrough;
 #if CONFIG_APP_USB_PROXY
