@@ -17,7 +17,8 @@ bool link_proxy_tx_start(link_proxy_tx_t *tx, uint8_t token, uint8_t kind,
 {
     if (!tx || !data || !length || length > LINK_PROXY_CAPACITY ||
         tx->state || (kind != LINK_PROXY_KIND_DESCRIPTOR &&
-                      kind != LINK_PROXY_KIND_DETACH)) return false;
+                      kind != LINK_PROXY_KIND_DETACH &&
+                      kind != LINK_PROXY_KIND_IDENTITY)) return false;
     memcpy(tx->data, data, length);
     tx->length = length;
     tx->position = 0;

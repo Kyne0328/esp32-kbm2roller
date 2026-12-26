@@ -29,6 +29,7 @@
 #include "link_management.h"
 #if CONFIG_APP_USB_PROXY
 #include "link_proxy_transport.h"
+#include "usb_identity.h"
 #endif
 #endif
 
@@ -238,6 +239,12 @@ static bool proxy_stage(uint8_t slot, uint8_t address, uint8_t iface,
     }
     taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
     return accepted;
+}
+bool chip_link_proxy_submit_identity(uint8_t slot, uint8_t address, uint8_t iface,
+                                    const uint8_t *metadata, uint16_t len)
+{
+    return metadata && len && len <= USB_IDENTITY_WIRE_MAX &&
+           proxy_stage(slot, address, iface, LINK_PROXY_KIND_IDENTITY, metadata, len);
 }
 bool chip_link_proxy_submit_descriptor(uint8_t slot, uint8_t address, uint8_t iface,
                                        const uint8_t *report_desc, uint16_t len)
@@ -1146,6 +1153,12 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
                            s_proxy_rx.length == 2) {
                     usb_pad_proxy_detached(s_proxy_rx.slot, s_proxy_rx.data[0],
                                             s_proxy_rx.data[1]);
+                } else if (s_proxy_rx.kind == LINK_PROXY_KIND_IDENTITY &&
+                           s_proxy_rx.length > 2) {
+                    if (!usb_pad_proxy_identity_received(
+                            s_proxy_rx.slot, s_proxy_rx.data[0], s_proxy_rx.data[1],
+                            s_proxy_rx.data + 2, s_proxy_rx.length - 2))
+                        ack[1] = LINK_PROXY_ACK_INVALID;
                 } else ack[1] = LINK_PROXY_ACK_INVALID;
             }
             if (!reverse_enqueue(LINK_PROXY_TYPE_ACK, ack, sizeof(ack)))

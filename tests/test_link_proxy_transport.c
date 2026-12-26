@@ -42,6 +42,19 @@ int main(void)
     assert(ack[1] == LINK_PROXY_ACK_CRC);
     assert(!link_proxy_tx_ack(&tx, ack, 2) && tx.state == 1);
 
+    memset(&tx, 0, sizeof(tx));
+    memset(&rx, 0, sizeof(rx));
+    assert(link_proxy_tx_start(&tx, 13, LINK_PROXY_KIND_IDENTITY, 0, src, 32));
+    bool id_ready = false;
+    for (unsigned tick = 0; tick < 20; ++tick) {
+        if (!link_proxy_tx_poll(&tx, tick, &type, frame, &len)) break;
+        const link_proxy_result_t result = link_proxy_rx_feed(&rx, type, frame, len, ack);
+        assert(result != LINK_PROXY_INVALID);
+        if (result == LINK_PROXY_READY) id_ready = true;
+    }
+    assert(id_ready && rx.kind == LINK_PROXY_KIND_IDENTITY && rx.slot == 0);
+    assert(rx.length == 32 && !memcmp(rx.data, src, 32));
+    assert(link_proxy_tx_ack(&tx, ack, 2));
     /* Out-of-order and oversized fragments cannot modify reassembly state. */
     uint8_t begin[8] = {1,12,1,0,16,0,0,0};
     uint8_t bad[5] = {12,1,0,1,0};
