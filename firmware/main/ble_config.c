@@ -16,6 +16,7 @@
 #include "bridge_profile.h"
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
 #include "input_trace.h"
+#include "diagnostic_timeline.h"
 #endif
 #include "esp_app_desc.h"
 #include "driver/gpio.h"
@@ -88,6 +89,9 @@ static ble_uuid128_t s_native_proxy_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_trace_control_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0e, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_timeline_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x15, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_trace_record_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0f, 0x14, 0x64, 0xf3);
@@ -920,6 +924,54 @@ static int trace_record_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_INVALID_OFFSET;
     return append_flat(ctxt->om, data, sizeof(data));
 }
+/* On-device timeline contains only previously captured physical HID states.
+ * No arbitrary packet upload or remote input command is exposed. */
+static uint16_t s_timeline_owner = BLE_HS_CONN_HANDLE_NONE;
+static int64_t s_timeline_deadline_us;
+static bool timeline_authorized(uint16_t conn)
+{
+    return conn == s_timeline_owner &&
+           conn != BLE_HS_CONN_HANDLE_NONE &&
+           esp_timer_get_time() < s_timeline_deadline_us;
+}
+static void timeline_reset_session(void)
+{
+    diagnostic_timeline_abort_session();
+    s_timeline_owner = BLE_HS_CONN_HANDLE_NONE;
+    s_timeline_deadline_us = 0;
+}
+static int timeline_access(uint16_t conn_handle, uint16_t attr_handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t status[12];
+        diagnostic_timeline_status(status);
+        return append_flat(ctxt->om, status, sizeof(status));
+    }
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
+        return BLE_ATT_ERR_UNLIKELY;
+    uint8_t packet[2];
+    const int rc = copy_write(ctxt, packet, sizeof(packet));
+    if (rc) return rc;
+    if (packet[0] != 1 || packet[1] < 1 || packet[1] > 5)
+        return BLE_ATT_ERR_UNLIKELY;
+    if (packet[1] == 1) {
+        /* Start recording: GPIO confirmation plus an authenticated session. */
+        if (gpio_get_level(CONFIG_APP_TRACE_CONFIRM_GPIO) != 0)
+            return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+        s_timeline_owner = conn_handle;
+        s_timeline_deadline_us = esp_timer_get_time() + 120000000LL;
+    } else if (packet[1] == 3) {
+        /* Playback is not authorized by an old recording-only confirmation. */
+        if (!timeline_authorized(conn_handle) ||
+            gpio_get_level(CONFIG_APP_TRACE_CONFIRM_GPIO) != 0)
+            return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    } else if (!timeline_authorized(conn_handle)) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
+    return diagnostic_timeline_command(packet[1]) ? 0 : BLE_ATT_ERR_UNLIKELY;
+}
 #endif
 
 
@@ -1112,6 +1164,12 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = trace_record_access,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
             },
+            {
+                .uuid = &s_timeline_uuid.u,
+                .access_cb = timeline_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+            },
 #endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
             {
@@ -1195,6 +1253,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 #endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
         trace_reset_session();
+        timeline_reset_session();
 #endif
         s_edit_profile = bridge_profile_active_index();
         s_telemetry_subscribed = false;
@@ -1209,6 +1268,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 #endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
         trace_reset_session();
+        timeline_reset_session();
 #endif
         s_telemetry_subscribed = false;
         start_advertising();
