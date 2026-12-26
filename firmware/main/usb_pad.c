@@ -501,6 +501,16 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     (void)type;
 #if CONFIG_APP_USB_PASSTHROUGH
     if (s_descriptor_passthrough) {
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_RECEIVER
+        if (usb_pad_proxy_active() && buffer && bufsize &&
+            (type == HID_REPORT_TYPE_OUTPUT || type == HID_REPORT_TYPE_FEATURE)) {
+            uint8_t addr = 0, iface = 0;
+            if (usb_pad_proxy_source(&addr, &iface))
+                (void)chip_link_proxy_send_set_report(addr, iface,
+                        (uint8_t)type, report_id, buffer, bufsize);
+            return;
+        }
+#endif
 #if CONFIG_APP_LINK_RECEIVER && CONFIG_APP_LINK_BACKCHANNEL
         if (type == HID_REPORT_TYPE_OUTPUT && report_id == PT_REPORT_ID_KBD &&
             buffer && bufsize >= 1) {
@@ -671,6 +681,13 @@ void usb_pad_proxy_request(bool enable) { s_proxy_requested = enable; }
 bool usb_pad_proxy_available(void) { return s_proxy_report_length != 0; }
 bool usb_pad_proxy_active(void) { return s_proxy_active; }
 uint32_t usb_pad_proxy_drops(void) { return s_proxy_dropped; }
+bool usb_pad_proxy_source(uint8_t *address, uint8_t *iface)
+{
+    if (!s_proxy_active || !address || !iface) return false;
+    *address = s_proxy_addr;
+    *iface = s_proxy_iface;
+    return true;
+}
 void usb_pad_proxy_status(uint8_t output[12])
 {
     memset(output, 0, 12);

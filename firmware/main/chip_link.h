@@ -76,6 +76,12 @@ void chip_link_set_mode(bool passthrough);
 /* Pad-only, optional two-wire control: forward HID keyboard LED output bits to
  * physical boot keyboards. No-op in one-wire builds. */
 void chip_link_send_keyboard_leds(uint8_t leds);
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_RECEIVER
+/* Queue HID Output/Feature SET_REPORT on the physical proxy interface. */
+bool chip_link_proxy_send_set_report(uint8_t address, uint8_t iface,
+                                    uint8_t report_type, uint8_t report_id,
+                                    const uint8_t *payload, uint16_t len);
+#endif
 
 /* Sender only: the mode last set, so the caller can toggle without keeping its own copy. */
 bool chip_link_mode_is_passthrough(void);

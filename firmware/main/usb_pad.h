@@ -96,6 +96,7 @@ void usb_pad_proxy_request(bool enable);
 bool usb_pad_proxy_available(void);
 bool usb_pad_proxy_active(void);
 uint32_t usb_pad_proxy_drops(void);
+bool usb_pad_proxy_source(uint8_t *address, uint8_t *iface);
 void usb_pad_proxy_status(uint8_t output[12]);
 bool usb_pad_proxy_descriptor_received(uint8_t address, uint8_t iface,
                                        const uint8_t *data, uint16_t length);
