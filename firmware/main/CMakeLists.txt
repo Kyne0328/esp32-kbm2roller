@@ -41,7 +41,7 @@ if(CONFIG_APP_USB_PAD)
         list(APPEND srcs "diagnostic_timeline.c" "diagnostic_timeline_esp.c")
     endif()
     if(CONFIG_APP_USB_PROXY)
-        list(APPEND srcs "hid_descriptor_validate.c" "link_proxy_get.c")
+        list(APPEND srcs "hid_descriptor_validate.c" "link_proxy_get.c" "usb_identity.c")
     endif()
     # The shared input_state component already includes the native transition FIFO.
     list(APPEND reqs espressif__esp_tinyusb)

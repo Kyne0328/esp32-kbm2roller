@@ -52,6 +52,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
 "$out"
 rm -f "$out"
 
+out="$root/.native-test-physical-identity"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
+  "$root/firmware/main/usb_identity.c" "$root/tests/test_usb_identity.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-proxy-get"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/link_proxy_get.c" "$root/tests/test_link_proxy_get.c" -o "$out"
