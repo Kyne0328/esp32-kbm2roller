@@ -141,9 +141,12 @@ fn encode_action_bindings(map: &ActionBindings) -> Result<[u8; 8], String> {
     output[1] = map.index;
     output[2] = u8::from(map.enabled);
     for (i, &code) in map.bindings.iter().enumerate() {
-        if !(code == 0 || code == 0x80 || code == 0x81 ||
-             ((4..=0x52).contains(&code) &&
-              ![0x04, 0x07, 0x16, 0x1a, 0x29, 0x2c].contains(&code))) {
+        if !(code == 0
+            || code == 0x80
+            || code == 0x81
+            || ((4..=0x52).contains(&code)
+                && ![0x04, 0x07, 0x16, 0x1a, 0x29, 0x2c].contains(&code)))
+        {
             return Err("choose a supported key that is not WASD, Space, or Escape".to_string());
         }
         if code != 0 && map.bindings[..i].contains(&code) {
@@ -1069,7 +1072,6 @@ async fn write_profile(profile: ProfileConfig, state: State<'_, AppState>) -> Re
     }
     Ok(())
 }
-
 
 #[tauri::command]
 async fn read_action_bindings(
