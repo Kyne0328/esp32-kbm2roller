@@ -108,6 +108,8 @@ static void proxy_choose_survivor(void)
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
 typedef struct {
     uint8_t address, iface, report_type, report_id, len;
+    uint8_t token;
+    bool get_report;
     uint8_t payload[64];
 } host_proxy_control_t;
 static QueueHandle_t s_proxy_control_queue;
@@ -129,6 +131,24 @@ bool usb_hid_host_request_proxy_set_report(uint8_t address, uint8_t iface,
     }
     return true;
 }
+bool usb_hid_host_request_proxy_get_report(uint8_t token, uint8_t address,
+                                           uint8_t iface, uint8_t report_type,
+                                           uint8_t report_id, uint8_t max_length)
+{
+    if (!s_proxy_control_queue || (report_type != 2 && report_type != 3) ||
+        !max_length || max_length > 64) return false;
+    host_proxy_control_t job = {
+        .address = address, .iface = iface, .report_type = report_type,
+        .report_id = report_id, .len = max_length, .token = token,
+        .get_report = true
+    };
+    if (xQueueSend(s_proxy_control_queue, &job, 0) != pdTRUE) {
+        ++s_proxy_control_failures;
+        (void)chip_link_proxy_submit_get_reply(token, 1, NULL, 0);
+        return false;
+    }
+    return true;
+}
 static void host_proxy_control_task(void *arg)
 {
     (void)arg;
@@ -136,25 +156,52 @@ static void host_proxy_control_task(void *arg)
     for (;;) {
         if (xQueueReceive(s_proxy_control_queue, &job, portMAX_DELAY) != pdTRUE)
             continue;
-        if (proxy_slot_for(job.address, job.iface) < 0) continue;
-        for (int i = 0; i < USB_HID_MAX_IFACES; ++i) {
-            iface_t *device = &s_ifaces[i];
-            if (!device->in_use) continue;
-            hid_host_dev_params_t params;
-            if (hid_host_device_get_params(device->handle, &params) != ESP_OK ||
-                params.addr != job.address || params.iface_num != job.iface) continue;
-            esp_err_t err = hid_class_request_set_report(
-                device->handle, job.report_type, job.report_id,
-                job.payload, job.len);
-            if (err != ESP_OK) {
-                ++s_proxy_control_failures;
-                ESP_LOGW(TAG, "HID proxy SET_REPORT failed addr=%u iface=%u id=%u: %s",
-                         job.address, job.iface, job.report_id, esp_err_to_name(err));
+        bool matched = false;
+        if (proxy_slot_for(job.address, job.iface) >= 0) {
+            for (int i = 0; i < USB_HID_MAX_IFACES; ++i) {
+                iface_t *device = &s_ifaces[i];
+                if (!device->in_use) continue;
+                hid_host_dev_params_t params;
+                if (hid_host_device_get_params(device->handle, &params) != ESP_OK ||
+                    params.addr != job.address || params.iface_num != job.iface)
+                    continue;
+                matched = true;
+                if (job.get_report) {
+                    uint8_t reply[64] = {0};
+                    size_t length = job.len;
+                    const esp_err_t err = hid_class_request_get_report(
+                        device->handle, job.report_type, job.report_id, reply, &length);
+                    if (err == ESP_OK && length > 0 && length <= sizeof(reply)) {
+                        /* Physical USB HID reports carry ID as byte 0; TinyUSB's
+                         * GET_REPORT callback expects only the body of that ID. */
+                        const uint8_t skip = job.report_id && length > 1 &&
+                                             reply[0] == job.report_id ? 1u : 0u;
+                        if (!chip_link_proxy_submit_get_reply(job.token, 0,
+                               reply + skip, (uint8_t)(length - skip)))
+                            ++s_proxy_control_failures;
+                    } else {
+                        ++s_proxy_control_failures;
+                        (void)chip_link_proxy_submit_get_reply(job.token, 1, NULL, 0);
+                    }
+                } else {
+                    const esp_err_t err = hid_class_request_set_report(
+                        device->handle, job.report_type, job.report_id,
+                        job.payload, job.len);
+                    if (err != ESP_OK) {
+                        ++s_proxy_control_failures;
+                        ESP_LOGW(TAG, "proxy SET_REPORT failed addr=%u iface=%u id=%u: %s",
+                                 job.address, job.iface, job.report_id,
+                                 esp_err_to_name(err));
+                    }
+                }
+                break;
             }
-            break;
         }
+        if (!matched && job.get_report)
+            (void)chip_link_proxy_submit_get_reply(job.token, 1, NULL, 0);
     }
 }
+
 #endif
 #if CONFIG_APP_LINK_SENDER && CONFIG_APP_LINK_BACKCHANNEL
 static QueueHandle_t s_keyboard_led_queue;

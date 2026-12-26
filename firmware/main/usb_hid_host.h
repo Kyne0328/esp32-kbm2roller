@@ -50,4 +50,8 @@ void usb_hid_host_request_keyboard_leds(uint8_t leds);
 bool usb_hid_host_request_proxy_set_report(uint8_t address, uint8_t iface,
                                            uint8_t report_type, uint8_t report_id,
                                            const uint8_t *data, uint8_t len);
+/* On-demand physical HID Feature/Output GET_REPORT (no guessed cache). */
+bool usb_hid_host_request_proxy_get_report(uint8_t token, uint8_t address,
+                                           uint8_t iface, uint8_t report_type,
+                                           uint8_t report_id, uint8_t max_length);
 #endif
