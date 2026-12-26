@@ -631,18 +631,42 @@ static void proxy_set_report_frame(const uint8_t *p, uint8_t len)
 #if CONFIG_APP_OTA_LINK_RX
 static void input_ota_process_frame(uint8_t kind, const uint8_t *payload, uint8_t len)
 {
-    if (!s_tx_queue || len < 2) return;
+    if (!s_tx_queue || !payload || len < 2 || len > 21) return;
+    /* One input-host UART reader owns this cache. Identical retry tokens
+     * receive the prior ACK and status, without writing flash twice. */
+    static bool previous_valid;
+    static uint8_t previous_kind, previous_len;
+    static uint8_t previous_bytes[21];
+    static uint8_t previous_result, previous_status[20];
     link_evt_t reply = {.type = LINK_TYPE_OTA_ACK};
     reply.ota.token = payload[0];
-    esp_err_t result = ESP_ERR_INVALID_ARG;
-    if (kind == LINK_TYPE_OTA_CTRL && len == 21) {
-        result = ota_ble_control(payload + 1);
-    } else if (kind == LINK_TYPE_OTA_DATA && len >= 6 &&
-               len <= OTA_BLE_CHUNK_MAX + 5) {
-        result = ota_ble_data(payload + 1, len - 1);
+    const bool duplicate = previous_valid && payload[0] == previous_bytes[0];
+    if (duplicate) {
+        if (kind == previous_kind && len == previous_len &&
+            memcmp(previous_bytes, payload, len) == 0) {
+            reply.ota.result = previous_result;
+            memcpy(reply.ota.status, previous_status, 20);
+        } else {
+            reply.ota.result = 1; /* Reused token with incompatible bytes. */
+            ota_ble_status(reply.ota.status);
+        }
+    } else {
+        esp_err_t result = ESP_ERR_INVALID_ARG;
+        if (kind == LINK_TYPE_OTA_CTRL && len == 21) {
+            result = ota_ble_control(payload + 1);
+        } else if (kind == LINK_TYPE_OTA_DATA && len >= 6 &&
+                   len <= OTA_BLE_CHUNK_MAX + 5) {
+            result = ota_ble_data(payload + 1, len - 1);
+        }
+        reply.ota.result = result == ESP_OK ? 0 : 1;
+        ota_ble_status(reply.ota.status);
+        previous_valid = true;
+        previous_kind = kind;
+        previous_len = len;
+        memcpy(previous_bytes, payload, len);
+        previous_result = reply.ota.result;
+        memcpy(previous_status, reply.ota.status, 20);
     }
-    reply.ota.result = result == ESP_OK ? 0 : 1;
-    ota_ble_status(reply.ota.status);
     if (xQueueSend(s_tx_queue, &reply, pdMS_TO_TICKS(100)) != pdTRUE)
         ESP_LOGE(TAG, "input OTA acknowledgment queue saturated");
 }
@@ -768,12 +792,18 @@ static bool remote_ota_request(uint8_t type, const uint8_t *payload, uint8_t len
     s_ota_wait_token = request[0];
     s_ota_response_token = 0;
     while (xSemaphoreTake(s_ota_reply_sem, 0) == pdTRUE) {}
-    bool accepted = reverse_enqueue(type, request, len + 1);
-    if (accepted) {
-        accepted = xSemaphoreTake(s_ota_reply_sem,
-                                  pdMS_TO_TICKS(5000)) == pdTRUE &&
-                   s_ota_response_token == s_ota_wait_token &&
-                   s_ota_response_code == 0;
+    bool accepted = false;
+    /* A lost acknowledgment must not make a valid flash write fail. Retry
+     * the SAME token and bytes; the input board deduplicates it before
+     * calling esp_ota_write or mutating the OTA state machine. */
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        while (xSemaphoreTake(s_ota_reply_sem, 0) == pdTRUE) {}
+        if (!reverse_enqueue(type, request, len + 1)) break;
+        if (xSemaphoreTake(s_ota_reply_sem, pdMS_TO_TICKS(5000)) == pdTRUE &&
+            s_ota_response_token == s_ota_wait_token) {
+            accepted = s_ota_response_code == 0;
+            break; /* An explicit rejection is not a timeout. */
+        }
     }
     xSemaphoreGive(s_ota_request_mutex);
     return accepted;
