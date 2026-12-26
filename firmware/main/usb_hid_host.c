@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "sdkconfig.h"
 #include "usb/hid_host.h"
 #include "usb/usb_host.h"
@@ -46,6 +47,38 @@ static int s_open_count;
 static uint32_t s_total_reports;
 static uint32_t s_unhandled_reports;
 static uint32_t s_transfer_errors;
+#if CONFIG_APP_LINK_SENDER && CONFIG_APP_LINK_BACKCHANNEL
+static QueueHandle_t s_keyboard_led_queue;
+static void keyboard_led_task(void *arg)
+{
+    (void)arg;
+    uint8_t leds;
+    for (;;) {
+        if (xQueueReceive(s_keyboard_led_queue, &leds, portMAX_DELAY) != pdTRUE)
+            continue;
+        /* Only boot-protocol keyboards have a guaranteed single-byte LED
+         * output layout; report-protocol layouts require descriptor parsing. */
+        for (int i = 0; i < USB_HID_MAX_IFACES; ++i) {
+            iface_t *iface = &s_ifaces[i];
+            if (!iface->in_use || !iface->has_keyboard || iface->use_generic)
+                continue;
+            uint8_t mask = leds;
+            const esp_err_t err = hid_class_request_set_report(iface->handle,
+                                          2 /* HID Output */, 0, &mask, sizeof(mask));
+            if (err != ESP_OK)
+                ESP_LOGW(TAG, "boot keyboard LED forwarding failed: %s",
+                         esp_err_to_name(err));
+        }
+    }
+}
+void usb_hid_host_request_keyboard_leds(uint8_t leds)
+{
+    if (s_keyboard_led_queue) {
+        const uint8_t next = leds & 0x1fu;
+        (void)xQueueOverwrite(s_keyboard_led_queue, &next);
+    }
+}
+#endif
 
 static iface_t *find_iface(hid_host_device_handle_t handle)
 {
@@ -547,6 +580,12 @@ esp_err_t usb_hid_host_start(void)
         return err;
     }
 
+#if CONFIG_APP_LINK_SENDER && CONFIG_APP_LINK_BACKCHANNEL
+    s_keyboard_led_queue = xQueueCreate(1, sizeof(uint8_t));
+    if (!s_keyboard_led_queue ||
+        xTaskCreate(keyboard_led_task, "keyboard_led", 3072, NULL, 4, NULL) != pdPASS)
+        return ESP_ERR_NO_MEM;
+#endif
     ESP_LOGI(TAG, "USB host up, waiting for keyboard/mouse HID interfaces");
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
     ESP_LOGI(TAG, "  external hubs: supported%s",

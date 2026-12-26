@@ -13,9 +13,8 @@
  * handshake line, to carry the same 11 bytes; the events here are asynchronous and tiny,
  * which is exactly what a UART is for. The gain of this split is radio time, not baud.
  *
- * The link is deliberately one-directional. The receiver never needs to talk back: it owns
- * the pad and makes every decision. Nothing to arbitrate, nothing to time out on the
- * sender.
+ * The baseline link is one-way. Optional bidirectional builds require a second
+ * crossover TX->RX wire for explicit control messages and USB HID output reports.
  */
 #pragma once
 
@@ -73,6 +72,10 @@ void chip_link_set_presence(bool mouse, bool keyboard);
  * sides disagreeing about which device is on the bus.
  */
 void chip_link_set_mode(bool passthrough);
+
+/* Pad-only, optional two-wire control: forward HID keyboard LED output bits to
+ * physical boot keyboards. No-op in one-wire builds. */
+void chip_link_send_keyboard_leds(uint8_t leds);
 
 /* Sender only: the mode last set, so the caller can toggle without keeping its own copy. */
 bool chip_link_mode_is_passthrough(void);

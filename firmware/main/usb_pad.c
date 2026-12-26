@@ -7,6 +7,7 @@
 #include "hid_mouse_report.h"
 #include "hid_transition_queue.h"
 #include "input_trace.h"
+#include "chip_link.h"
 
 #include <string.h>
 
@@ -495,7 +496,17 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     (void)instance;
     (void)type;
 #if CONFIG_APP_USB_PASSTHROUGH
-    if (s_descriptor_passthrough) return; /* passthrough keyboard LED state is intentionally ignored */
+    if (s_descriptor_passthrough) {
+#if CONFIG_APP_LINK_RECEIVER && CONFIG_APP_LINK_BACKCHANNEL
+        if (type == HID_REPORT_TYPE_OUTPUT && report_id == PT_REPORT_ID_KBD &&
+            buffer && bufsize >= 1) {
+            /* The standard 1-byte keyboard LED report is the only output
+             * control forwarded by the generic native HID identity. */
+            chip_link_send_keyboard_leds(buffer[0]);
+        }
+#endif
+        return;
+    }
 #endif
     if (!buffer || !bufsize) return;
 

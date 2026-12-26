@@ -38,3 +38,7 @@ void usb_hid_host_get_stats(usb_hid_host_stats_t *out);
 #ifdef __cplusplus
 }
 #endif
+
+/* Queue one standard LED output report for attached boot-protocol keyboards.
+ * Does not guess vendor/report-protocol LED layouts. */
+void usb_hid_host_request_keyboard_leds(uint8_t leds);

@@ -28,3 +28,16 @@ This is a **functional compatibility handshake**, not complete bidirectional
 USB descriptor transfer or Medius-protocol compatibility. Frame fragmentation,
 acknowledged transfers, USB control forwarding, and real hardware loopback
 remain separately required before claiming transparent USB proxy support.
+
+## Standard keyboard LED output forwarding
+
+The optional backchannel forwards Windows standard one-byte keyboard LED output
+reports (Caps Lock / Num Lock / Scroll Lock and other standard LED bits) from the
+native USB device to attached **boot-protocol keyboards** through a queued
+reverse UART frame. The physical host uses the ESP-IDF HID Set_Report API in its
+own worker task. The generic native HID output callback never directly blocks
+on USB host control traffic.
+
+Report-protocol keyboards with nonstandard LED output layouts are explicitly
+excluded until their Output report descriptors are parsed. This does **not**
+constitute arbitrary feature-report or vendor-specific USB control proxying.

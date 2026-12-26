@@ -51,6 +51,7 @@ static const char *TAG = "link";
 #define LINK_TYPE_HOST_STATS 0x06 /* read-only USB host metadata, 8 bytes       */
 #define LINK_TYPE_MGMT_REQUEST 0x10 /* versioned internal capabilities query   */
 #define LINK_TYPE_MGMT_REPLY   0x11 /* correlated internal capabilities reply  */
+#define LINK_TYPE_KEYBOARD_LEDS 0x31 /* pad -> input host keyboard LEDs u8         */
 
 #define LINK_PRESENT_MOUSE    0x01
 #define LINK_PRESENT_KEYBOARD 0x02
@@ -470,15 +471,20 @@ static void backchannel_receive_task(void *arg)
         case CRC: {
             uint8_t check[LINK_PAYLOAD_MAX + 3] = {type, seq, len};
             memcpy(&check[3], payload, len);
-            if (crc8(check, (size_t)len + 3) == byte &&
-                type == LINK_TYPE_MGMT_REPLY) {
-                link_mgmt_reply_t response;
-                if (link_mgmt_decode_reply(payload, len, &response) &&
-                    response.id == s_pending_mgmt_id) {
-                    s_management_responses++;
-                    s_peer_capabilities = response.capabilities;
-                    ESP_LOGI(TAG, "pad capabilities 0x%02x, reply %" PRIu32,
-                             response.capabilities, s_management_responses);
+            if (crc8(check, (size_t)len + 3) == byte) {
+                if (type == LINK_TYPE_MGMT_REPLY) {
+                    link_mgmt_reply_t response;
+                    if (link_mgmt_decode_reply(payload, len, &response) &&
+                        response.id == s_pending_mgmt_id) {
+                        s_management_responses++;
+                        s_peer_capabilities = response.capabilities;
+                        ESP_LOGI(TAG, "pad capabilities 0x%02x, reply %" PRIu32,
+                                 response.capabilities, s_management_responses);
+                    }
+#if CONFIG_APP_USB_HID_HOST
+                } else if (type == LINK_TYPE_KEYBOARD_LEDS && len == 1) {
+                    usb_hid_host_request_keyboard_leds(payload[0] & 0x1fu);
+#endif
                 }
             }
             state = SYNC0;
@@ -505,17 +511,50 @@ static uint8_t s_expected_rx_seq;
 #endif
 static uint8_t s_peer_present;
 #if CONFIG_APP_LINK_BACKCHANNEL
+/* Single reverse-writer task prevents TinyUSB and UART RX callbacks from
+ * interleaving bytes on the bidirectional wire. */
+typedef struct {
+    uint8_t type;
+    uint8_t len;
+    uint8_t payload[LINK_PAYLOAD_MAX];
+} link_reverse_msg_t;
+static QueueHandle_t s_reverse_tx_queue;
 static uint8_t s_reverse_tx_sequence;
+static bool reverse_enqueue(uint8_t type, const uint8_t *payload, uint8_t len)
+{
+    if (!s_reverse_tx_queue || len > LINK_PAYLOAD_MAX) return false;
+    link_reverse_msg_t msg = {.type = type, .len = len};
+    if (len) memcpy(msg.payload, payload, len);
+    return xQueueSend(s_reverse_tx_queue, &msg, 0) == pdPASS;
+}
 static void management_send_reply(const uint8_t *payload, uint8_t len)
 {
-    uint8_t packet[LINK_FRAME_MAX] = {
-        LINK_SYNC0, LINK_SYNC1, LINK_TYPE_MGMT_REPLY, s_reverse_tx_sequence++, len
-    };
-    memcpy(&packet[5], payload, len);
-    packet[5 + len] = crc8(&packet[2], (size_t)len + 3);
-    const int n = (int)len + 6;
-    if (uart_write_bytes(CONFIG_APP_LINK_UART_PORT, (const char *)packet, n) != n)
-        ESP_LOGW(TAG, "management reply UART TX failed");
+    if (!reverse_enqueue(LINK_TYPE_MGMT_REPLY, payload, len))
+        ESP_LOGW(TAG, "management reply queue overflow");
+}
+void chip_link_send_keyboard_leds(uint8_t leds)
+{
+    const uint8_t value = leds & 0x1fu;
+    if (!reverse_enqueue(LINK_TYPE_KEYBOARD_LEDS, &value, 1))
+        ESP_LOGW(TAG, "keyboard LED link queue overflow");
+}
+static void reverse_sender_task(void *arg)
+{
+    (void)arg;
+    link_reverse_msg_t msg;
+    for (;;) {
+        if (xQueueReceive(s_reverse_tx_queue, &msg, portMAX_DELAY) != pdTRUE)
+            continue;
+        uint8_t packet[LINK_FRAME_MAX] = {
+            LINK_SYNC0, LINK_SYNC1, msg.type, s_reverse_tx_sequence++, msg.len
+        };
+        memcpy(&packet[5], msg.payload, msg.len);
+        packet[5 + msg.len] = crc8(&packet[2], (size_t)msg.len + 3);
+        const int n = (int)msg.len + 6;
+        if (uart_write_bytes(CONFIG_APP_LINK_UART_PORT,
+                             (const char *)packet, n) != n)
+            ESP_LOGW(TAG, "reverse UART frame write failed");
+    }
 }
 #endif
 static host_diag_wire_t s_host_diag;
@@ -930,6 +969,13 @@ esp_err_t chip_link_start(void)
 #endif
 
 #if CONFIG_APP_LINK_RECEIVER
+#if CONFIG_APP_LINK_BACKCHANNEL
+    s_reverse_tx_queue = xQueueCreate(8, sizeof(link_reverse_msg_t));
+    if (!s_reverse_tx_queue ||
+        xTaskCreate(reverse_sender_task, "link_reverse_tx", 3072,
+                    NULL, 5, NULL) != pdPASS)
+        return ESP_ERR_NO_MEM;
+#endif
     /* Priority above the mapper so an arriving frame is parsed before the next pad tick
      * consumes the state - that is the whole point of the split. */
     if (xTaskCreate(receiver_task, "link_rx", 3072, NULL, 6, NULL) != pdPASS) {
