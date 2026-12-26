@@ -1139,6 +1139,11 @@ static esp_err_t install_identity(bool passthrough)
     /* The first completion in a re-enumerated USB session has no prior interval. */
     __atomic_store_n(&s_usb_last_completion_us, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&s_usb_completion_interval_us, 0, __ATOMIC_RELAXED);
+#if CONFIG_APP_USB_PROXY
+    taskENTER_CRITICAL(&s_proxy_get_lock);
+    s_proxy_get_rx.pending = false;
+    taskEXIT_CRITICAL(&s_proxy_get_lock);
+#endif
 #if CONFIG_APP_USB_PASSTHROUGH
     s_descriptor_passthrough = passthrough;
 #if CONFIG_APP_USB_PROXY
@@ -1179,6 +1184,13 @@ static esp_err_t install_identity(bool passthrough)
 bool usb_pad_service_mode(void)
 {
 #if CONFIG_APP_USB_PROXY
+    /* A lost input board cannot guarantee release reports from a physical
+     * keyboard or mouse. Drop the raw identity and re-enumerate generic HID. */
+    if (s_proxy_active && !chip_link_peer_alive()) {
+        ESP_LOGW(TAG, "proxy peer lost; reverting to generic HID identity");
+        s_proxy_requested = false;
+        ++s_proxy_dropped;
+    }
     const bool pending = s_proxy_pending;
     const bool desired = s_want_passthrough && s_proxy_requested &&
                          (proxy_present() || pending);

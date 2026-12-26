@@ -15,7 +15,10 @@ void diag_timeline_init(diag_timeline_t *t)
 }
 bool diag_timeline_begin_capture(diag_timeline_t *t, int64_t now)
 {
-    if (!t || t->mode == DIAG_TIMELINE_PLAYING || now < 0) return false;
+    /* A pending neutral report must reach USB before another capture can
+     * clear it, otherwise a previous replay could leave keys held. */
+    if (!t || t->mode == DIAG_TIMELINE_PLAYING ||
+        t->release_pending || now < 0) return false;
     diag_timeline_init(t);
     t->mode = DIAG_TIMELINE_CAPTURING;
     t->capture_start_us = now;
@@ -74,7 +77,7 @@ bool diag_timeline_begin_replay(diag_timeline_t *t, int64_t now,
                                 bool physical_neutral)
 {
     if (!t || t->mode != DIAG_TIMELINE_READY || t->count < 2 ||
-        !physical_neutral || now < 0) return false;
+        t->release_pending || !physical_neutral || now < 0) return false;
     t->mode = DIAG_TIMELINE_PLAYING;
     t->cursor = 0;
     t->replay_start_us = now;

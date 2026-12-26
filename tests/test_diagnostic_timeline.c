@@ -54,5 +54,21 @@ int main(void)
     assert(!diag_timeline_physical_neutral(&p));
     diag_timeline_cancel(&t, true);
     assert(t.mode == DIAG_TIMELINE_EMPTY && !t.count);
+    /* An emergency cancel must release held state before a fresh recording
+     * or replay is allowed. */
+    diag_timeline_init(&t);
+    assert(diag_timeline_begin_capture(&t, 0));
+    p = key(4);
+    diag_timeline_record(&t, &p, 0);
+    diag_timeline_stop_capture(&t, 3000);
+    assert(diag_timeline_begin_replay(&t, 4000, true));
+    assert(diag_timeline_step(&t, 4000, false, true, &out));
+    assert(out.keys[0] == 4);
+    diag_timeline_cancel(&t, false);
+    assert(!diag_timeline_begin_capture(&t, 5000));
+    assert(!diag_timeline_begin_replay(&t, 5000, true));
+    assert(diag_timeline_step(&t, 5000, false, true, &out));
+    assert(out.keys[0] == 0);
+    assert(diag_timeline_begin_capture(&t, 5100));
     return 0;
 }
