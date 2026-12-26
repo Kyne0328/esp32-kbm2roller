@@ -282,7 +282,6 @@ fn decode_host_input_diagnostics(data: &[u8]) -> Result<HostInputDiagnostics, St
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[derive(Debug, Clone, Serialize)]
 struct NativeTransitionDiagnostics {
     active: bool,
     source_overflows: u32,
@@ -290,7 +289,9 @@ struct NativeTransitionDiagnostics {
     pending_transitions: u8,
 }
 
-fn decode_native_transition_diagnostics(data: &[u8]) -> Result<NativeTransitionDiagnostics, String> {
+fn decode_native_transition_diagnostics(
+    data: &[u8],
+) -> Result<NativeTransitionDiagnostics, String> {
     if data.len() != 12 || data[0] != 1 {
         return Err("unsupported native transition diagnostics packet".to_string());
     }
@@ -302,6 +303,7 @@ fn decode_native_transition_diagnostics(data: &[u8]) -> Result<NativeTransitionD
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
 struct TransportDiagnostics {
     link_enabled: bool,
     peer_alive: bool,
