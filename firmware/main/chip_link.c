@@ -61,8 +61,10 @@ static const char *TAG = "link";
 #define LINK_TYPE_MGMT_REQUEST 0x10 /* versioned internal capabilities query   */
 #define LINK_TYPE_MGMT_REPLY   0x11 /* correlated internal capabilities reply  */
 #define LINK_TYPE_KEYBOARD_LEDS 0x31 /* pad -> input host keyboard LEDs u8         */
+#define LINK_TYPE_PROXY_GET_REQUEST 0x34 /* pad -> physical host class GET_REPORT */
 #define LINK_TYPE_PROXY_SET_REPORT 0x33 /* pad -> host HID output/feature control  */
 #define LINK_TYPE_PROXY_RAW 0x44 /* host -> pad raw HID report chunks           */
+#define LINK_TYPE_PROXY_GET_REPLY 0x46 /* host -> pad bounded GET_REPORT data */
 #if CONFIG_APP_OTA_LINK_RX || CONFIG_APP_OTA_RELAY
 #define LINK_TYPE_OTA_CTRL 0x50 /* pad -> input, 20-byte OTA control          */
 #define LINK_TYPE_OTA_DATA 0x51 /* pad -> input, offset + up to 16 bytes      */
@@ -166,6 +168,10 @@ typedef struct {
             uint8_t address, interface_num, length;
             uint8_t data[64];
         } raw;
+        struct {
+            uint8_t token, status, length;
+            uint8_t data[64];
+        } get;
 #endif
     };
 } link_evt_t;
@@ -248,6 +254,22 @@ bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
     event.raw.interface_num = iface;
     event.raw.length = len;
     memcpy(event.raw.data, data, len);
+    if (xQueueSend(s_tx_queue, &event, 0) != pdTRUE) {
+        ++s_dropped;
+        return false;
+    }
+    return true;
+}
+bool chip_link_proxy_submit_get_reply(uint8_t token, uint8_t status,
+                                      const uint8_t *data, uint8_t length)
+{
+    if (!s_tx_queue || length > 64 || (length && !data) ||
+        (status && length)) return false;
+    link_evt_t event = {.type = LINK_TYPE_PROXY_GET_REPLY};
+    event.get.token = token;
+    event.get.status = status;
+    event.get.length = length;
+    if (length) memcpy(event.get.data, data, length);
     if (xQueueSend(s_tx_queue, &event, 0) != pdTRUE) {
         ++s_dropped;
         return false;
@@ -488,6 +510,24 @@ static void sender_task(void *arg)
                     memcpy(chunk + 6, evt.raw.data + off, n);
                     (void)frame_send(LINK_TYPE_PROXY_RAW, chunk, (uint8_t)(n + 6));
                     off += n;
+                }
+            } else if (evt.type == LINK_TYPE_PROXY_GET_REPLY) {
+                /* Reply chunks are sequential and correlated with one token.
+                 * An error response contains only the fixed header. */
+                if (!evt.get.length) {
+                    const uint8_t error[5] = {evt.get.token, evt.get.status, 0, 0, 0};
+                    (void)frame_send(LINK_TYPE_PROXY_GET_REPLY, error, sizeof(error));
+                } else {
+                    for (uint8_t off = 0; off < evt.get.length;) {
+                        const uint8_t n = evt.get.length - off > LINK_PROXY_FRAME_LIMIT - 5
+                            ? LINK_PROXY_FRAME_LIMIT - 5 : (uint8_t)(evt.get.length - off);
+                        uint8_t bytes[LINK_PROXY_FRAME_LIMIT] = {
+                            evt.get.token, evt.get.status, evt.get.length, off, n
+                        };
+                        memcpy(bytes + 5, evt.get.data + off, n);
+                        (void)frame_send(LINK_TYPE_PROXY_GET_REPLY, bytes, n + 5);
+                        off += n;
+                    }
                 }
 #endif
 
@@ -745,6 +785,10 @@ static void backchannel_receive_task(void *arg)
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_USB_HID_HOST
                 } else if (type == LINK_TYPE_PROXY_SET_REPORT) {
                     proxy_set_report_frame(payload, len);
+                } else if (type == LINK_TYPE_PROXY_GET_REQUEST && len == 6) {
+                    (void)usb_hid_host_request_proxy_get_report(
+                        payload[0], payload[1], payload[2],
+                        payload[3], payload[4], payload[5]);
 #endif
 #if CONFIG_APP_USB_HID_HOST
                 } else if (type == LINK_TYPE_KEYBOARD_LEDS && len == 1) {
@@ -858,6 +902,14 @@ static bool reverse_enqueue(uint8_t type, const uint8_t *payload, uint8_t len)
 }
 
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_RECEIVER
+bool chip_link_proxy_send_get_report(uint8_t token, uint8_t address, uint8_t iface,
+                                    uint8_t report_type, uint8_t id, uint8_t max_length)
+{
+    if (report_type != 2 && report_type != 3) return false;
+    if (!max_length || max_length > 64) return false;
+    const uint8_t request[6] = {token, address, iface, report_type, id, max_length};
+    return reverse_enqueue(LINK_TYPE_PROXY_GET_REQUEST, request, sizeof(request));
+}
 static uint8_t s_reverse_proxy_serial;
 static uint32_t s_proxy_controls_dropped;
 bool chip_link_proxy_send_set_report(uint8_t address, uint8_t iface,
@@ -1055,6 +1107,13 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
             if (!reverse_enqueue(LINK_PROXY_TYPE_ACK, ack, sizeof(ack)))
                 ESP_LOGW(TAG, "proxy snapshot ACK queue overflow");
         }
+        break;
+    }
+    case LINK_TYPE_PROXY_GET_REPLY: {
+        if (len < 5 || p[4] != len - 5 || p[2] > 64 ||
+            (unsigned)p[3] + p[4] > p[2]) return;
+        mark_valid_frame(seq);
+        usb_pad_proxy_get_report_reply(p, len);
         break;
     }
     case LINK_TYPE_PROXY_RAW: {

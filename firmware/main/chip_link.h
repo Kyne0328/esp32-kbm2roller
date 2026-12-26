@@ -129,4 +129,9 @@ bool chip_link_proxy_submit_descriptor(uint8_t slot, uint8_t address, uint8_t if
 void chip_link_proxy_submit_detach(uint8_t slot, uint8_t address, uint8_t iface);
 bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
                                 const uint8_t *data, uint8_t len);
+/* Correlated, bounded asynchronous physical HID class GET_REPORT relay. */
+bool chip_link_proxy_send_get_report(uint8_t token, uint8_t address, uint8_t iface,
+                                    uint8_t report_type, uint8_t id, uint8_t max_length);
+bool chip_link_proxy_submit_get_reply(uint8_t token, uint8_t result,
+                                      const uint8_t *data, uint8_t length);
 #endif
