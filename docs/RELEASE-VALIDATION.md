@@ -9,7 +9,7 @@ or device-side timing performance.
 
 - Native C suite: parser rollover and malformed reports, merging, USB
   transition FIFO, backchannel envelope, descriptor validation, movement actions.
-- Python suite: input trace reconstruction, OTA partition fit/overlap,
+- Python suite: input trace reconstruction and deterministic offline replay, OTA partition fit/overlap,
   calibration and input statistics.
 - Firmware builds: six original variants plus s3inputbc/s3padbc (opt-in
   backchannel feature compile) and s3padota (optional OTA partition compile).
@@ -53,3 +53,20 @@ capture remain distinct roadmap deliverables, not provided by the current generi
 passthrough backend.
 
 - Optional two-board OTA delivery: initial wired flash of `s3padota2` and `s3inputota`; physically authorize target board; upload, validate SHA-256 and ESP-IDF image, restart the target, verify rollback across interrupted uploads or invalid boot attempts. Not yet hardware validated.
+
+## December 27, 2026 source and artifact audit
+
+The opt-in native axis scaling subsystem has isolated host-side tests and
+device-backed BLE settings, but has not yet passed physical mouse testing.
+The offline HID trace replay tool checks deterministic test fixtures without
+emitting input; it is not hardware input playback.
+
+The reference Medius v3.5.1 binaries were inspected statically; see
+[MEDIUS-FIRMWARE-REFERENCE.md](MEDIUS-FIRMWARE-REFERENCE.md).
+A referenced firmware feature is not considered implemented here unless it
+exists in ESP32-KK source and is covered by an appropriate acceptance test.
+
+**Still open:** transparent arbitrary multi-interface USB control forwarding,
+real USB bus-delivery latency statistics, device-level sequence playback, and
+full hardware-based compatibility/recovery validation. Do not classify these
+as delivered merely because proxy or trace support exists.
