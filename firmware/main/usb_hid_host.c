@@ -47,6 +47,44 @@ static int s_open_count;
 static uint32_t s_total_reports;
 static uint32_t s_unhandled_reports;
 static uint32_t s_transfer_errors;
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+/* A single HID interface can be represented by the current TinyUSB device
+ * class. Multiple physical sources remain supported in GENERIC mode, but a
+ * proxy snapshot selects one interface deterministically. */
+static bool s_proxy_selected;
+static uint8_t s_proxy_address, s_proxy_interface;
+static bool proxy_select_iface(hid_host_device_handle_t handle,
+                               const hid_host_dev_params_t *params)
+{
+    if (s_proxy_selected) return false;
+    size_t n = 0;
+    const uint8_t *desc = hid_host_get_report_descriptor(handle, &n);
+    if (!desc || n == 0 || n > 1022 ||
+        hid_descriptor_validate(desc, n, 64) != HID_DESCRIPTOR_VALID)
+        return false;
+    if (chip_link_proxy_submit_descriptor(params->addr, params->iface_num,
+                                          desc, (uint16_t)n)) {
+        s_proxy_selected = true;
+        s_proxy_address = params->addr;
+        s_proxy_interface = params->iface_num;
+        ESP_LOGI(TAG, "native HID proxy selected addr=%u iface=%u report descriptor=%u B",
+                 params->addr, params->iface_num, (unsigned)n);
+        return true;
+    }
+    return false;
+}
+static void proxy_choose_survivor(void)
+{
+    for (int i = 0; i < USB_HID_MAX_IFACES && !s_proxy_selected; ++i) {
+        iface_t *candidate = &s_ifaces[i];
+        if (!candidate->in_use || !candidate->parsed_layout) continue;
+        hid_host_dev_params_t params;
+        if (hid_host_device_get_params(candidate->handle, &params) == ESP_OK)
+            (void)proxy_select_iface(candidate->handle, &params);
+    }
+}
+#endif
+
 #if CONFIG_APP_LINK_SENDER && CONFIG_APP_LINK_BACKCHANNEL
 static QueueHandle_t s_keyboard_led_queue;
 static void keyboard_led_task(void *arg)
@@ -379,6 +417,17 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
         }
 
         __atomic_fetch_add(&s_total_reports, 1, __ATOMIC_RELAXED);
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+        if (s_proxy_selected && params.addr == s_proxy_address &&
+            params.iface_num == s_proxy_interface &&
+            chip_link_mode_is_passthrough()) {
+            /* Raw report data, before keyboard/mouse normalization.
+             * Explicitly limited to a Full-Speed HID interrupt packet. */
+            if (len <= 64)
+                (void)chip_link_proxy_submit_raw(params.addr, params.iface_num,
+                                                 data, (uint8_t)len);
+        }
+#endif
         bool decoded = false;
         if (iface->use_generic) {
             decoded = handle_generic_report(iface, data, len);
@@ -413,7 +462,18 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
         const bool had_consumer = iface && iface->has_consumer;
         ESP_LOGW(TAG, "HID disconnected (addr %u iface %u keyboard=%d mouse=%d)",
                  params.addr, params.iface_num, had_keyboard, had_mouse);
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+        const bool selected = s_proxy_selected &&
+            params.addr == s_proxy_address && params.iface_num == s_proxy_interface;
+        if (selected) {
+            chip_link_proxy_submit_detach(params.addr, params.iface_num);
+            s_proxy_selected = false;
+        }
+#endif
         free_iface(iface);
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+        if (selected) proxy_choose_survivor();
+#endif
 
         if (had_keyboard && !service_hotkey()) {
             /* A detached boot keyboard must not clear the media state of a separate
@@ -525,9 +585,28 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
         }
     }
 
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+    if (!s_proxy_selected && iface->parsed_layout) {
+        /* Report protocol is required when forwarding the actual report map.
+         * Fall back to the unchanged generic keyboard/mouse translation when
+         * a physical device cannot enter report protocol. */
+        if (hid_class_request_set_protocol(dev, HID_REPORT_PROTOCOL_REPORT) == ESP_OK) {
+            iface->use_generic = true;
+            (void)proxy_select_iface(dev, &params);
+        }
+    }
+#endif
+
     err = hid_host_device_start(dev);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "hid_host_device_start failed: %s", esp_err_to_name(err));
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+        if (s_proxy_selected && params.addr == s_proxy_address &&
+            params.iface_num == s_proxy_interface) {
+            chip_link_proxy_submit_detach(params.addr, params.iface_num);
+            s_proxy_selected = false;
+        }
+#endif
         free_iface(iface);
         hid_host_device_close(dev);
         return;
