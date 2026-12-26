@@ -10,6 +10,7 @@
 #include "chip_link.h"
 #if CONFIG_APP_USB_PROXY
 #include "link_proxy_get.h"
+#include "usb_identity.h"
 #endif
 
 #include <string.h>
@@ -729,6 +730,12 @@ static volatile bool s_proxy_pending;
 static uint8_t s_proxy_pending_desc[1024];
 static uint16_t s_proxy_pending_len;
 static uint8_t s_proxy_pending_addr, s_proxy_pending_iface, s_proxy_pending_slot;
+/* Metadata comes only from actual attached HID devices over CRC-validated
+ * descriptors; never accept arbitrary VID/PID from BLE or JSON profiles. */
+static usb_physical_identity_t s_proxy_identities[USB_IDENTITY_SLOTS];
+static volatile bool s_proxy_identity_requested;
+static volatile bool s_proxy_identity_dirty;
+static bool s_proxy_identity_applied;
 static portMUX_TYPE s_proxy_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t s_proxy_dropped;
 typedef struct {
@@ -857,6 +864,13 @@ static uint8_t proxy_iface_count(void)
            (s_proxy_second_length ? 1u : 0u);
 }
 static bool proxy_present(void) { return proxy_iface_count() != 0; }
+static bool proxy_choose_identity(usb_physical_identity_t *chosen)
+{
+    const bool present[2] = {s_proxy_report_length != 0, s_proxy_second_length != 0};
+    const uint8_t addresses[2] = {s_proxy_addr, s_proxy_second_addr};
+    const uint8_t ifaces[2] = {s_proxy_iface, s_proxy_second_iface};
+    return usb_identity_select(s_proxy_identities, present, addresses, ifaces, chosen);
+}
 static uint8_t proxy_instance_from_source(uint8_t address, uint8_t iface)
 {
     if (s_proxy_report_length && address == s_proxy_addr && iface == s_proxy_iface)
@@ -885,6 +899,54 @@ static bool proxy_report_ids(const uint8_t *data, size_t length)
     return false;
 }
 void usb_pad_proxy_request(bool enable) { s_proxy_requested = enable; }
+void usb_pad_proxy_identity_request(bool enable)
+{
+    if (s_proxy_identity_requested != enable) {
+        s_proxy_identity_requested = enable;
+        s_proxy_identity_dirty = true;
+    }
+}
+void usb_pad_proxy_identity_status(uint8_t status[12])
+{
+    if (!status) return;
+    memset(status, 0, 12);
+    usb_physical_identity_t chosen = {0};
+    taskENTER_CRITICAL(&s_proxy_lock);
+    const bool eligible = proxy_choose_identity(&chosen);
+    status[0] = 1;
+    status[1] = (s_proxy_identity_requested ? 1u : 0u) |
+                (eligible ? 2u : 0u) |
+                (s_proxy_identity_applied ? 4u : 0u) |
+                (s_proxy_active ? 8u : 0u);
+    status[2] = proxy_iface_count();
+    if (eligible) {
+        status[3] = chosen.address;
+        status[4] = (uint8_t)chosen.vid;
+        status[5] = (uint8_t)(chosen.vid >> 8);
+        status[6] = (uint8_t)chosen.pid;
+        status[7] = (uint8_t)(chosen.pid >> 8);
+        status[8] = chosen.manufacturer[0] != 0;
+        status[9] = chosen.product[0] != 0;
+        status[10] = chosen.serial[0] != 0;
+    }
+    taskEXIT_CRITICAL(&s_proxy_lock);
+}
+bool usb_pad_proxy_identity_received(uint8_t slot, uint8_t address, uint8_t iface,
+                                     const uint8_t *metadata, uint16_t length)
+{
+    if (slot >= USB_IDENTITY_SLOTS) return false;
+    usb_physical_identity_t received = {0};
+    if (!usb_identity_decode(metadata, length, &received)) return false;
+    received.address = address;
+    received.iface = iface;
+    taskENTER_CRITICAL(&s_proxy_lock);
+    if (memcmp(&s_proxy_identities[slot], &received, sizeof(received))) {
+        s_proxy_identities[slot] = received;
+        s_proxy_identity_dirty = true;
+    }
+    taskEXIT_CRITICAL(&s_proxy_lock);
+    return true;
+}
 bool usb_pad_proxy_available(void) { return proxy_present(); }
 bool usb_pad_proxy_active(void) { return s_proxy_active; }
 uint32_t usb_pad_proxy_drops(void) { return s_proxy_dropped; }
@@ -945,6 +1007,12 @@ void usb_pad_proxy_detached(uint8_t slot, uint8_t address, uint8_t iface)
     if (slot >= 2) return;
     taskENTER_CRITICAL(&s_proxy_lock);
     if (!s_proxy_pending) {
+        if (s_proxy_identities[slot].valid &&
+            s_proxy_identities[slot].address == address &&
+            s_proxy_identities[slot].iface == iface) {
+            s_proxy_identities[slot].valid = false;
+            s_proxy_identity_dirty = true;
+        }
         s_proxy_pending_slot = slot;
         s_proxy_pending_addr = address;
         s_proxy_pending_iface = iface;
@@ -1020,6 +1088,11 @@ static void proxy_install_pending(void)
         if (s_proxy_pending_len ||
             (*size && *addr == s_proxy_pending_addr &&
              *iface == s_proxy_pending_iface)) {
+            if (*size && (*addr != s_proxy_pending_addr ||
+                          *iface != s_proxy_pending_iface)) {
+                s_proxy_identities[s_proxy_pending_slot].valid = false;
+                s_proxy_identity_dirty = true;
+            }
             *size = s_proxy_pending_len;
             if (*size) {
                 memcpy(dst, s_proxy_pending_desc, *size);
@@ -1109,6 +1182,12 @@ static const char *s_hid_strings[] = {
     "Bridge passthrough",
     "08FEC93",
 };
+#if CONFIG_APP_USB_PROXY
+/* Populated only while TinyUSB is uninstalled, never while enumerated. */
+static tusb_desc_device_t s_attached_hid_desc;
+static usb_physical_identity_t s_attached_identity;
+static const char *s_attached_hid_strings[4];
+#endif
 
 /* -------------------------------------------------------- mode switching */
 
@@ -1151,14 +1230,46 @@ static esp_err_t install_identity(bool passthrough)
     s_descriptor_passthrough = passthrough;
 #if CONFIG_APP_USB_PROXY
     s_proxy_active = passthrough && s_proxy_requested && proxy_present();
+    taskENTER_CRITICAL(&s_proxy_lock);
+    const bool have_identity = proxy_choose_identity(&s_attached_identity);
+    s_proxy_identity_applied = s_proxy_active && s_proxy_identity_requested && have_identity;
+    s_proxy_identity_dirty = false;
+    taskEXIT_CRITICAL(&s_proxy_lock);
+    if (s_proxy_identity_applied) {
+        s_attached_hid_desc = s_hid_device_desc;
+        s_attached_hid_desc.idVendor = s_attached_identity.vid;
+        s_attached_hid_desc.idProduct = s_attached_identity.pid;
+        s_attached_hid_desc.iManufacturer = s_attached_identity.manufacturer[0] ? 1u : 0u;
+        s_attached_hid_desc.iProduct = s_attached_identity.product[0] ? 2u : 0u;
+        s_attached_hid_desc.iSerialNumber = s_attached_identity.serial[0] ? 3u : 0u;
+        s_attached_hid_strings[0] = s_hid_strings[0];
+        s_attached_hid_strings[1] = s_attached_identity.manufacturer;
+        s_attached_hid_strings[2] = s_attached_identity.product;
+        s_attached_hid_strings[3] = s_attached_identity.serial;
+        ESP_LOGI(TAG, "physical HID identity opt-in: %04x:%04x (source addr=%u)",
+                 s_attached_identity.vid, s_attached_identity.pid,
+                 s_attached_identity.address);
+    }
 #endif
 #else
     (void)passthrough;
 #endif
     const tinyusb_config_t cfg = {
 #if CONFIG_APP_USB_PASSTHROUGH
-        .device_descriptor = passthrough ? &s_hid_device_desc : &s_device_desc,
-        .string_descriptor = passthrough ? s_hid_strings : s_strings,
+        .device_descriptor = passthrough
+#if CONFIG_APP_USB_PROXY
+            ? (s_proxy_identity_applied ? &s_attached_hid_desc : &s_hid_device_desc)
+#else
+            ? &s_hid_device_desc
+#endif
+            : &s_device_desc,
+        .string_descriptor = passthrough
+#if CONFIG_APP_USB_PROXY
+            ? (s_proxy_identity_applied ? s_attached_hid_strings : s_hid_strings)
+#else
+            ? s_hid_strings
+#endif
+            : s_strings,
         .string_descriptor_count =
             passthrough ? (int)(sizeof(s_hid_strings) / sizeof(s_hid_strings[0]))
                         : (int)(sizeof(s_strings) / sizeof(s_strings[0])),
@@ -1199,7 +1310,7 @@ bool usb_pad_service_mode(void)
                          (proxy_present() || pending);
     if (s_want_passthrough == s_passthrough &&
         (!s_passthrough || s_proxy_active == desired) &&
-        !(s_proxy_active && pending)) {
+        !(s_proxy_active && (pending || s_proxy_identity_dirty))) {
         if (pending && !s_proxy_active) proxy_install_pending();
         return s_passthrough;
     }
