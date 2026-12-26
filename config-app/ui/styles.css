@@ -1090,3 +1090,87 @@ select {
 .motion-model-row { margin: 0; }
 .steering-panel .field-hint { line-height: 1.5; }
 .steering-panel .control-row { margin-top: 6px; }
+
+
+/* Native movement action bindings: one clear, accessible key per action. */
+.actions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 12px;
+  background: linear-gradient(120deg, var(--panel), var(--panel-2));
+}
+.actions-head h3 { margin-bottom: 8px; }
+.actions-head p {
+  max-width: 630px;
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.actions-support {
+  min-height: 20px;
+  margin: 12px 2px 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.action-bindings-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.action-binding {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  min-height: 106px;
+}
+.action-copy { min-width: 0; }
+.action-copy strong { display: block; margin-bottom: 6px; font-size: 14px; }
+.action-copy small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.action-bind {
+  min-width: 108px;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--accent-strong);
+  font: 700 12px/1 ui-monospace, "Cascadia Code", Consolas, monospace;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.action-bind:hover:not(:disabled) { background: var(--accent-dim); border-color: var(--accent); }
+.action-bind:disabled { opacity: 0.5; cursor: not-allowed; }
+.action-bind:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.actions-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.actions-footer kbd {
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+}
+@media (max-width: 980px) {
+  .action-bindings-list { grid-template-columns: minmax(0, 1fr); }
+  .actions-footer { flex-direction: column; gap: 6px; }
+  .actions-head { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .action-bind { transition: none; }
+}

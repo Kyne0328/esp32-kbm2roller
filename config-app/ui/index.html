@@ -33,6 +33,10 @@
           <span class="nav-glyph" aria-hidden="true">↗</span>
           <span>Movement</span>
         </button>
+        <button class="nav-item" data-view="actions" type="button">
+          <span class="nav-glyph" aria-hidden="true">⌁</span>
+          <span>Actions</span>
+        </button>
         <button class="nav-item" data-view="aim" type="button">
           <span class="nav-glyph" aria-hidden="true">◎</span>
           <span>Aim</span>
@@ -213,6 +217,36 @@
               <span>Exact zero on release</span>
             </div>
           </article>
+        </div>
+      </section>
+
+
+      <section id="view-actions" class="view" aria-labelledby="actions-title">
+        <div class="view-heading">
+          <div>
+            <p class="eyebrow">Native keyboard / mouse</p>
+            <h2 id="actions-title">Movement actions</h2>
+            <p>One button per action. Click a keybind, press a key, or choose Mouse 4 / Mouse 5. Bindings follow the selected profile and apply live.</p>
+          </div>
+          <button id="reset-actions" class="text-button" type="button" disabled>Reset action keys</button>
+        </div>
+        <div class="actions-head panel">
+          <div>
+            <span class="panel-kicker">Native HID mode only</span>
+            <h3>Movement action controls</h3>
+            <p>Use Ctrl+Alt+G to switch the USB output to native keyboard/mouse. Each action is activated with one key; no key combinations.</p>
+          </div>
+          <label class="switch">
+            <input id="actions-master" type="checkbox" disabled />
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="sr-only">Enable native movement actions</span>
+          </label>
+        </div>
+        <p id="actions-support" class="actions-support" role="status">Connect a compatible s3pad to edit action keys.</p>
+        <div id="action-bindings-list" class="action-bindings-list" aria-label="Movement action bindings"></div>
+        <div class="actions-footer">
+          <span>Click a key to rebind it. <kbd>Esc</kbd> cancels; <kbd>Backspace</kbd> clears. For mouse buttons, use the side buttons while capturing.</span>
+          <span>Changes apply immediately. <strong>Save to device</strong> keeps them after restart.</span>
         </div>
       </section>
 
