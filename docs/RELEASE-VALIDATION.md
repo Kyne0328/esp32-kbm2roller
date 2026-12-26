@@ -51,3 +51,5 @@ only compile and deterministic fixture behavior.
 A full transparent descriptor/control-request USB proxy and integrated per-device
 capture remain distinct roadmap deliverables, not provided by the current generic
 passthrough backend.
+
+- Optional two-board OTA delivery: initial wired flash of `s3padota2` and `s3inputota`; physically authorize target board; upload, validate SHA-256 and ESP-IDF image, restart the target, verify rollback across interrupted uploads or invalid boot attempts. Not yet hardware validated.

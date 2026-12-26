@@ -506,6 +506,11 @@
         </div></div>
         <article class="panel">
           <div class="panel-heading"><div><span class="panel-kicker">Pad firmware only</span><h3>Upload application image</h3></div></div>
+          <label for="ota-target">Board to update</label>
+          <select id="ota-target">
+            <option value="0">ESP32-S3 #2 · Device pad</option>
+            <option value="1">ESP32-S3 #1 · Physical input host (two-wire OTA)</option>
+          </select>
           <p id="ota-status" role="status" class="field-hint">Connect to check update support.</p>
           <div class="ota-upload-grid">
             <div>
@@ -524,7 +529,7 @@
             <button id="ota-upload" class="button button-primary" type="button" disabled>Verify and upload</button>
             <button id="ota-abort" class="button button-secondary" type="button" disabled>Abort update</button>
           </div>
-          <p class="field-hint">Update starts only while holding the physical confirmation GPIO low. Both the expected SHA-256 and ESP-IDF app image are validated before changing the boot slot. A completed update requires an intentional device restart to activate. Keep the input-host board connected and use serial flashing for its independent firmware.</p>
+          <p class="field-hint">Update starts only while holding the physical confirmation GPIO low. Both the expected SHA-256 and ESP-IDF app image are validated before changing the boot slot. A completed update requires an intentional restart of the updated board. Updating the physical input-host ESP32 requires two crossed UART wires and matching dual-slot builds on both boards; hold the selected board's physical confirmation button when starting.</p>
         </article>
       </section>
 

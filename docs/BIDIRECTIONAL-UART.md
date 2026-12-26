@@ -41,3 +41,7 @@ on USB host control traffic.
 Report-protocol keyboards with nonstandard LED output layouts are explicitly
 excluded until their Output report descriptors are parsed. This does **not**
 constitute arbitrary feature-report or vendor-specific USB control proxying.
+
+## Acknowledged input-board OTA relay
+
+The optional `s3padota2` ↔ `s3inputota` pair sends OTA commands as reverse UART type 0x50 and bounded data chunks as type 0x51. The input board sends a correlated success/error acknowledgment and 20-byte image-update status over the ordinary forward UART as type 0x52. Each desktop BLE write waits for the matching UART acknowledgement. Target selection is explicit, and both boards require their own physical confirmation button when their firmware is updated.

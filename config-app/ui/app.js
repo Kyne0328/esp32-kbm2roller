@@ -1028,6 +1028,9 @@
   }
 
 
+  function otaSelectedTarget() {
+    return Number($("ota-target").value) === 1 ? 1 : 0;
+  }
   function renderOta() {
     const ota = state.otaStatus;
     const supported = state.connected && ota;
@@ -1037,6 +1040,7 @@
       ? selected.name + " · " + selected.size.toLocaleString() + " bytes"
       : "No firmware image selected.";
     $("ota-bin-file").disabled = !supported || busy;
+    $("ota-target").disabled = busy;
     $("ota-refresh").disabled = !state.connected || busy;
     $("ota-upload").disabled = !supported || busy || !selected ||
       ota.state === 1 || ota.state === 2;
@@ -1052,7 +1056,9 @@
   }
   async function refreshOta() {
     if (!state.connected) { state.otaStatus = null; renderOta(); return; }
-    try { state.otaStatus = await invoke("read_ota_status"); }
+    try { state.otaStatus = await invoke("read_ota_status", {
+      target: otaSelectedTarget()
+    }); }
     catch (error) {
       state.otaStatus = null;
       showToast("OTA status unavailable: " + errorMessage(error), true);
@@ -1061,6 +1067,11 @@
   }
   function wireOta() {
     $("ota-bin-file").addEventListener("change", renderOta);
+    $("ota-target").addEventListener("change", () => {
+      state.otaStatus = null;
+      renderOta();
+      void refreshOta();
+    });
     $("ota-refresh").addEventListener("click", () => { void refreshOta(); });
     $("ota-upload").addEventListener("click", async () => {
       const file = $("ota-bin-file").files?.[0];
@@ -1074,10 +1085,12 @@
       try {
         const data = [...new Uint8Array(await file.arrayBuffer())];
         if (data[0] !== 0xe9) throw Error("Invalid ESP32 application binary magic.");
-        state.otaStatus = await invoke("upload_ota_image", { image: data });
+        state.otaStatus = await invoke("upload_ota_image", {
+          image: data, target: otaSelectedTarget()
+        });
         $("ota-progress").value = 100;
         $("ota-progress-label").textContent = "100% · Image verified";
-        showToast("OTA image staged and validated. Restart the pad when ready.");
+        showToast("OTA image staged and validated. Restart the selected board when ready.");
       } catch (error) {
         showToast("Firmware update failed: " + errorMessage(error), true);
         await refreshOta();
@@ -1088,7 +1101,9 @@
     });
     $("ota-abort").addEventListener("click", async () => {
       try {
-        state.otaStatus = await invoke("abort_ota_update");
+        state.otaStatus = await invoke("abort_ota_update", {
+          target: otaSelectedTarget()
+        });
         showToast("Incomplete update discarded.");
       } catch (error) { showToast(errorMessage(error), true); }
       renderOta();
