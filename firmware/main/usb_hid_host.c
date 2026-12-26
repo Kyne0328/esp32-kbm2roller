@@ -30,6 +30,8 @@ typedef struct {
     uint8_t modifiers;
     uint8_t keys[HID_KEYS_MAX];
     uint8_t mouse_buttons;
+    uint16_t consumer_usage;
+    bool has_consumer;
     bool has_keyboard;
     bool has_mouse;
     bool use_generic;
@@ -83,6 +85,15 @@ static int count_keyboard_ifaces(void)
     return n;
 }
 
+static int count_consumer_ifaces(void)
+{
+    int n = 0;
+    for (int i = 0; i < USB_HID_MAX_IFACES; i++) {
+        n += s_ifaces[i].in_use && s_ifaces[i].has_consumer;
+    }
+    return n;
+}
+
 static int count_mouse_ifaces(void)
 {
     int n = 0;
@@ -129,6 +140,23 @@ static void publish_keyboard_aggregate(void)
         }
     }
 }
+/* Only a real USB media-key report changes this state. No synthetic action source. */
+static void publish_consumer_aggregate(void)
+{
+    uint16_t usage = 0;
+    for (int i = 0; i < USB_HID_MAX_IFACES; i++) {
+        if (s_ifaces[i].in_use && s_ifaces[i].has_consumer &&
+            s_ifaces[i].consumer_usage) {
+            usage = s_ifaces[i].consumer_usage;
+            break;
+        }
+    }
+    input_state_set_consumer(usage);
+#if CONFIG_APP_LINK_SENDER
+    chip_link_send_consumer(usage);
+#endif
+}
+
 static uint8_t aggregate_mouse_buttons(void)
 {
     hid_merge_result_t merged;
@@ -252,6 +280,15 @@ static bool handle_generic_report(iface_t *iface, const uint8_t *data, size_t le
         }
     }
 
+    if (iface->has_consumer) {
+        uint16_t usage = 0;
+        if (hid_report_decode_consumer(&iface->layout, data, len, &usage)) {
+            iface->consumer_usage = usage;
+            publish_consumer_aggregate();
+            decoded = true;
+        }
+    }
+
     if (iface->has_mouse) {
         uint8_t buttons = 0;
         int32_t dx = 0, dy = 0, wheel = 0;
@@ -267,10 +304,10 @@ static void refresh_presence(void)
 {
     const bool keyboard = count_keyboard_ifaces() > 0;
     const bool mouse = count_mouse_ifaces() > 0;
-    input_state_set_keyboard_present(keyboard);
+    input_state_set_keyboard_present(keyboard || count_consumer_ifaces() > 0);
     input_state_set_mouse_present(mouse);
 #if CONFIG_APP_LINK_SENDER
-    chip_link_set_presence(mouse, keyboard);
+    chip_link_set_presence(mouse, keyboard || count_consumer_ifaces() > 0);
 #endif
 }
 
@@ -322,6 +359,7 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
     case HID_HOST_INTERFACE_EVENT_DISCONNECTED: {
         const bool had_keyboard = iface && iface->has_keyboard;
         const bool had_mouse = iface && iface->has_mouse;
+        const bool had_consumer = iface && iface->has_consumer;
         ESP_LOGW(TAG, "HID disconnected (addr %u iface %u keyboard=%d mouse=%d)",
                  params.addr, params.iface_num, had_keyboard, had_mouse);
         free_iface(iface);
@@ -331,12 +369,20 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
             if (count_keyboard_ifaces() == 0) input_state_set_keyboard_present(false);
             else publish_keyboard_aggregate();
         }
+        if (had_consumer) {
+            publish_consumer_aggregate();
+        }
         if (had_mouse) {
             if (count_mouse_ifaces() == 0) input_state_set_mouse_present(false);
             else input_state_accum_mouse(aggregate_mouse_buttons(), 0, 0, 0);
         }
+        if (had_keyboard || had_consumer) {
+            if (count_keyboard_ifaces() == 0 && count_consumer_ifaces() == 0)
+                input_state_set_keyboard_present(false);
+        }
 #if CONFIG_APP_LINK_SENDER
-        chip_link_set_presence(count_mouse_ifaces() > 0, count_keyboard_ifaces() > 0);
+        chip_link_set_presence(count_mouse_ifaces() > 0,
+                               count_keyboard_ifaces() > 0 || count_consumer_ifaces() > 0);
 #endif
         hid_host_device_close(dev);
         break;
@@ -391,19 +437,22 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
         iface->parsed_layout = true;
         iface->has_keyboard |= iface->layout.keyboard_count > 0;
         iface->has_mouse |= iface->layout.mouse_count > 0;
+        iface->has_consumer = iface->layout.consumer_count > 0;
         ESP_LOGI(TAG, "  parsed report descriptor: %u B, keyboard reports=%u mouse reports=%u",
                  (unsigned)desc_len, iface->layout.keyboard_count, iface->layout.mouse_count);
     }
 
-    if (!iface->has_keyboard && !iface->has_mouse) {
+    if (!iface->has_keyboard && !iface->has_mouse && !iface->has_consumer) {
         ESP_LOGI(TAG, "  interface has no keyboard/mouse inputs - ignoring");
         free_iface(iface);
         hid_host_device_close(dev);
         return;
     }
 
-    iface->use_generic = params.sub_class != HID_SUBCLASS_BOOT_INTERFACE;
-    if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE) {
+    iface->use_generic = params.sub_class != HID_SUBCLASS_BOOT_INTERFACE ||
+                         (params.proto != HID_PROTOCOL_KEYBOARD &&
+                          params.proto != HID_PROTOCOL_MOUSE);
+    if (!iface->use_generic) {
         err = hid_class_request_set_protocol(dev, HID_REPORT_PROTOCOL_BOOT);
         if (err != ESP_OK) {
             iface->use_generic = iface->parsed_layout;

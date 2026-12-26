@@ -46,6 +46,13 @@ void input_state_set_keyboard(uint8_t modifiers, const uint8_t keys[HID_KEYS_MAX
     taskEXIT_CRITICAL(&s_mux);
 }
 
+void input_state_set_consumer(uint16_t usage)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_state.consumer_usage = usage;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
 void input_state_accum_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel)
 {
     taskENTER_CRITICAL(&s_mux);
@@ -69,6 +76,7 @@ void input_state_set_keyboard_present(bool present)
     if (!present) {
         s_state.modifiers = 0;
         memset(s_state.keys, 0, sizeof(s_state.keys));
+        s_state.consumer_usage = 0;
     }
     taskEXIT_CRITICAL(&s_mux);
 

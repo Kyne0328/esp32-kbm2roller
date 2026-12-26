@@ -11,6 +11,7 @@ extern "C" {
 #define HID_PARSED_MAX_REPORTS 4
 #define HID_PARSED_MAX_BUTTONS 8
 #define HID_PARSED_MAX_KEYS 6
+#define HID_PARSED_MAX_CONSUMER_KEYS 8
 
 typedef struct {
     bool valid;
@@ -43,10 +44,21 @@ typedef struct {
 } hid_parsed_mouse_t;
 
 typedef struct {
+    bool valid;
+    uint8_t report_id;
+    hid_parsed_field_t array;
+    hid_parsed_field_t bits[HID_PARSED_MAX_CONSUMER_KEYS];
+    uint16_t usages[HID_PARSED_MAX_CONSUMER_KEYS];
+    uint8_t bit_count;
+} hid_parsed_consumer_t;
+
+typedef struct {
     hid_parsed_keyboard_t keyboards[HID_PARSED_MAX_REPORTS];
     hid_parsed_mouse_t mice[HID_PARSED_MAX_REPORTS];
+    hid_parsed_consumer_t consumers[HID_PARSED_MAX_REPORTS];
     uint8_t keyboard_count;
     uint8_t mouse_count;
+    uint8_t consumer_count;
 } hid_report_layout_t;
 
 bool hid_report_layout_parse(const uint8_t *desc, size_t len, hid_report_layout_t *out);
@@ -62,6 +74,10 @@ bool hid_report_decode_keyboard(const hid_report_layout_t *layout, const uint8_t
 bool hid_report_decode_mouse(const hid_report_layout_t *layout, const uint8_t *report,
                              size_t len, uint8_t *buttons, int32_t *dx, int32_t *dy,
                              int32_t *wheel);
+
+/* Standard HID Consumer Control array or simple 1-bit-per-usage media keys. */
+bool hid_report_decode_consumer(const hid_report_layout_t *layout, const uint8_t *report,
+                                size_t len, uint16_t *usage);
 
 #ifdef __cplusplus
 }

@@ -98,6 +98,40 @@ int main(void)
     assert(!hid_report_decode_keyboard(&layout, overflow_keys,
                                        sizeof(overflow_keys), &mods, keys));
     assert(keys[0] == 4);
+    /* Standard consumer-control keyboard media interface, report ID 7. */
+    const uint8_t media_desc[] = {
+        0x05,0x0C, 0x09,0x01, 0xA1,0x01, 0x85,0x07,
+        0x15,0x00, 0x26,0xFF,0x03, 0x19,0x00, 0x2A,0xFF,0x03,
+        0x75,0x10, 0x95,0x01, 0x81,0x00, 0xC0
+    };
+    assert(hid_report_layout_parse(media_desc, sizeof(media_desc), &layout));
+    assert(layout.consumer_count == 1 && layout.keyboard_count == 0);
+    uint16_t media_usage = 0xFFFF;
+    const uint8_t media_press[] = {7, 0xE9, 0}; /* Volume Up */
+    assert(hid_report_decode_consumer(&layout, media_press, sizeof(media_press),
+                                      &media_usage));
+    assert(media_usage == 0xE9);
+    assert(!hid_report_decode_consumer(&layout, media_press, 2, &media_usage));
+    assert(media_usage == 0xE9); /* Truncated report leaves held state unchanged. */
+    const uint8_t media_release[] = {7, 0, 0};
+    assert(hid_report_decode_consumer(&layout, media_release, sizeof(media_release),
+                                      &media_usage));
+    assert(media_usage == 0);
+
+    /* Common two-usage bitmap media descriptor. */
+    const uint8_t media_bits_desc[] = {
+        0x05,0x0C, 0x09,0x01, 0xA1,0x01, 0x85,0x08,
+        0x05,0x0C, 0x09,0xE9, 0x09,0xEA, 0x15,0, 0x25,1,
+        0x75,1, 0x95,2, 0x81,0x02, 0xC0
+    };
+    assert(hid_report_layout_parse(media_bits_desc, sizeof(media_bits_desc), &layout));
+    const uint8_t one_media[] = {8, 1};
+    assert(hid_report_decode_consumer(&layout, one_media, sizeof(one_media), &media_usage));
+    assert(media_usage == 0xE9);
+    const uint8_t many_media[] = {8, 3};
+    assert(!hid_report_decode_consumer(&layout, many_media, sizeof(many_media),
+                                       &media_usage));
+    assert(media_usage == 0xE9);
     puts("hid_report_parser tests passed");
     return 0;
 }

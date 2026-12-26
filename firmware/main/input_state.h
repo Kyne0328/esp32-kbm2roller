@@ -27,6 +27,9 @@ typedef struct {
     uint8_t modifiers;
     uint8_t keys[HID_KEYS_MAX];
 
+    /* Physical USB consumer/media key, standard HID usage page 0x0C. */
+    uint16_t consumer_usage;
+
     /* Mouse: button bitmap (bit0 left, bit1 right, bit2 middle). */
     uint8_t mouse_buttons;
 
@@ -53,6 +56,9 @@ void input_state_snapshot(hid_input_state_t *out);
 
 /* Absolute keyboard state, as it arrives (boot-protocol layout). */
 void input_state_set_keyboard(uint8_t modifiers, const uint8_t keys[HID_KEYS_MAX]);
+
+/* Physical media-key state, 0 means released. This is not a software command input. */
+void input_state_set_consumer(uint16_t usage);
 
 /* One mouse report: buttons are absolute, motion accumulates. */
 void input_state_accum_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel);

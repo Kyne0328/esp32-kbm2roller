@@ -55,6 +55,9 @@ void chip_link_send_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel
  */
 void chip_link_send_keyboard(uint8_t modifiers, const uint8_t keys[6]);
 
+/* Absolute consumer-media key from the physical USB HID host; zero is release. */
+void chip_link_send_consumer(uint16_t usage);
+
 /*
  * Sender only: tell the host chip which classes we currently serve. Carried by the keepalive,
  * so the host learns about a device going away even if it was idle at the time.

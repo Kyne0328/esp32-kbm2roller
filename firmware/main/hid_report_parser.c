@@ -26,6 +26,7 @@
 #define HID_USAGE_PAGE_GENERIC_DESKTOP 0x01
 #define HID_USAGE_PAGE_KEYBOARD        0x07
 #define HID_USAGE_PAGE_BUTTON          0x09
+#define HID_USAGE_PAGE_CONSUMER        0x0C
 
 #define HID_USAGE_X     0x30
 #define HID_USAGE_Y     0x31
@@ -119,6 +120,19 @@ static hid_parsed_mouse_t *mouse_for(hid_report_layout_t *out, uint8_t report_id
     m->report_id = report_id;
     m->valid = true;
     return m;
+}
+
+static hid_parsed_consumer_t *consumer_for(hid_report_layout_t *out, uint8_t report_id)
+{
+    for (uint8_t i = 0; i < out->consumer_count; i++) {
+        if (out->consumers[i].report_id == report_id) return &out->consumers[i];
+    }
+    if (out->consumer_count >= HID_PARSED_MAX_REPORTS) return NULL;
+    hid_parsed_consumer_t *c = &out->consumers[out->consumer_count++];
+    memset(c, 0, sizeof(*c));
+    c->report_id = report_id;
+    c->valid = true;
+    return c;
 }
 
 static void set_field(hid_parsed_field_t *f, uint16_t bit_offset, uint8_t bit_size,
@@ -247,6 +261,14 @@ bool hid_report_layout_parse(const uint8_t *desc, size_t len, hid_report_layout_
                                 k->bitmap_count = (uint16_t)(range < g.report_count
                                                    ? range : g.report_count);
                             }
+                        } else if (g.usage_page == HID_USAGE_PAGE_CONSUMER &&
+                                   g.report_size == 1 && usage > 0 && usage <= UINT16_MAX) {
+                            hid_parsed_consumer_t *c = consumer_for(out, g.report_id);
+                            if (c && c->bit_count < HID_PARSED_MAX_CONSUMER_KEYS) {
+                                const uint8_t n = c->bit_count++;
+                                c->usages[n] = (uint16_t)usage;
+                                set_field(&c->bits[n], off, 1, g.logical_min);
+                            }
                         } else if (g.usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP) {
                             hid_parsed_mouse_t *m = NULL;
                             if (usage == HID_USAGE_X || usage == HID_USAGE_Y ||
@@ -272,6 +294,10 @@ bool hid_report_layout_parse(const uint8_t *desc, size_t len, hid_report_layout_
                                            ? HID_PARSED_MAX_KEYS
                                            : g.report_count;
                     }
+                } else if (g.usage_page == HID_USAGE_PAGE_CONSUMER &&
+                           g.report_count == 1 && g.report_size == 16) {
+                    hid_parsed_consumer_t *c = consumer_for(out, g.report_id);
+                    if (c) set_field(&c->array, base, 16, g.logical_min);
                 }
             }
             bit_offsets[g.report_id] =
@@ -282,7 +308,8 @@ bool hid_report_layout_parse(const uint8_t *desc, size_t len, hid_report_layout_
         }
     }
 
-    return out->keyboard_count > 0 || out->mouse_count > 0;
+    return out->keyboard_count > 0 || out->mouse_count > 0 ||
+           out->consumer_count > 0;
 }
 
 static uint32_t read_bits(const uint8_t *data, size_t len, uint16_t bit_offset, uint8_t bit_size)
@@ -441,6 +468,42 @@ bool hid_report_decode_mouse(const hid_report_layout_t *layout, const uint8_t *r
         *dy = read_field(report, len, &m->y, base);
         *wheel = read_field(report, len, &m->wheel, base);
         return m->x.valid || m->y.valid || m->wheel.valid || has_button_field;
+    }
+    return false;
+}
+
+
+bool hid_report_decode_consumer(const hid_report_layout_t *layout, const uint8_t *report,
+                                size_t len, uint16_t *usage)
+{
+    if (!layout || !report || !usage) return false;
+    for (uint8_t i = 0; i < layout->consumer_count; i++) {
+        const hid_parsed_consumer_t *c = &layout->consumers[i];
+        uint16_t base = 0;
+        if (!report_matches(c->report_id, report, len, &base)) continue;
+
+        if (c->array.valid) {
+            if (!field_fits(&c->array, base, len)) return false;
+            const int32_t val = read_field(report, len, &c->array, base);
+            if (val < 0 || val > UINT16_MAX) return false;
+            *usage = (uint16_t)val;
+            return true;
+        }
+        if (c->bit_count > 0) {
+            uint16_t pressed = 0;
+            for (uint8_t n = 0; n < c->bit_count; n++) {
+                if (!field_fits(&c->bits[n], base, len)) return false;
+                if (read_field(report, len, &c->bits[n], base)) {
+                    /* The bridge sends one consumer usage at a time. Refuse ambiguous
+                     * simultaneous usages rather than silently suppress a held key. */
+                    if (pressed != 0) return false;
+                    pressed = c->usages[n];
+                }
+            }
+            *usage = pressed;
+            return true;
+        }
+        return false;
     }
     return false;
 }

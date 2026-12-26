@@ -41,3 +41,18 @@ security and hardware validation rather than a drop-in firmware flash.
 Run `scripts/test-native.sh` on a system with a C compiler to exercise
 `tests/test_hid_report_parser.c` and the rest of the native host-side suite.
 A full ESP-IDF firmware build and hardware-in-the-loop test are still required before flashing.
+
+
+## Physical media keys (Consumer Control)
+
+Passthrough accepts standard USB HID Consumer Control **16-bit array** reports and common
+one-bit media-key bitmaps (Volume Up/Down, Play/Pause, etc.). Only physical input
+from the USB host is forwarded. The input host merges interfaces, sends the held
+consumer usage over the existing CRC-checked UART link (frame type 0x05), and
+the USB device exposes a third HID report ID in native keyboard/mouse mode.
+A usage of zero releases the media key. The state is repeated on keepalive and
+cleared when the keyboard/consumer class disappears or the link watchdog expires.
+
+Limitations: one consumer usage at a time; simultaneous distinct usages are
+rejected for bitmap devices. Unrecognized vendor-specific media protocols are
+not supported. Media inputs are not translated to XInput button automation.

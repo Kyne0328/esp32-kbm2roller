@@ -40,6 +40,7 @@ static const char *TAG = "link";
 #define LINK_TYPE_KEEPALIVE 0x02 /* presence bitmask u8: bit0 mouse, bit1 keyboard */
 #define LINK_TYPE_KEYBOARD  0x03 /* modifiers u8, keycodes u8 x6                 */
 #define LINK_TYPE_MODE      0x04 /* 0 = gamepad, 1 = passthrough                 */
+#define LINK_TYPE_CONSUMER  0x05 /* physical consumer usage u16, zero release  */
 
 #define LINK_PRESENT_MOUSE    0x01
 #define LINK_PRESENT_KEYBOARD 0x02
@@ -122,6 +123,7 @@ typedef struct {
             uint8_t modifiers;
             uint8_t keys[6];
         } kbd;
+        uint16_t consumer;
     };
 } link_evt_t;
 
@@ -138,6 +140,8 @@ static uint8_t s_latest_mouse_buttons;
 static uint8_t s_latest_keyboard_mods;
 static uint8_t s_latest_keyboard_keys[6];
 static bool s_have_keyboard_state;
+static uint16_t s_latest_consumer;
+static bool s_have_consumer_state;
 
 void chip_link_set_presence(bool mouse, bool keyboard)
 {
@@ -197,6 +201,16 @@ void chip_link_send_keyboard(uint8_t modifiers, const uint8_t keys[6])
     if (xQueueSend(s_tx_queue, &evt, 0) != pdTRUE) {
         s_dropped++;
     }
+}
+
+void chip_link_send_consumer(uint16_t usage)
+{
+    s_latest_consumer = usage;
+    s_have_consumer_state = true;
+    if (!s_tx_queue) return;
+    link_evt_t evt = {.type = LINK_TYPE_CONSUMER};
+    evt.consumer = usage;
+    if (xQueueSend(s_tx_queue, &evt, 0) != pdTRUE) s_dropped++;
 }
 
 void chip_link_send_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel)
@@ -300,6 +314,10 @@ static void sender_task(void *arg)
                 p[4] = (uint8_t)((evt.mouse.dy >> 8) & 0xff);
                 p[5] = (uint8_t)evt.mouse.wheel;
                 frame_send(LINK_TYPE_MOUSE, p, sizeof(p));
+            } else if (evt.type == LINK_TYPE_CONSUMER) {
+                const uint8_t cp[2] = {(uint8_t)evt.consumer,
+                                       (uint8_t)(evt.consumer >> 8)};
+                frame_send(LINK_TYPE_CONSUMER, cp, sizeof(cp));
             } else if (evt.type == LINK_TYPE_KEYBOARD) {
                 uint8_t p[7];
                 p[0] = evt.kbd.modifiers;
@@ -343,6 +361,11 @@ static void sender_task(void *arg)
                 kp[0] = s_latest_keyboard_mods;
                 memcpy(&kp[1], s_latest_keyboard_keys, sizeof(s_latest_keyboard_keys));
                 frame_send(LINK_TYPE_KEYBOARD, kp, sizeof(kp));
+            }
+            if ((present & LINK_PRESENT_KEYBOARD) && s_have_consumer_state) {
+                const uint8_t cp[2] = {(uint8_t)s_latest_consumer,
+                                       (uint8_t)(s_latest_consumer >> 8)};
+                frame_send(LINK_TYPE_CONSUMER, cp, sizeof(cp));
             }
             if (present & LINK_PRESENT_MOUSE) {
                 uint8_t mp[6] = {0};
@@ -402,11 +425,13 @@ static uint8_t s_peer_present;
 #define LINK_MOUSE_PRESENT(on)         ble_hid_host_set_remote_mouse((on))
 #define LINK_SET_KEYBOARD(m, k)        ((void)0) /* keyboard is local on that chip */
 #define LINK_KEYBOARD_PRESENT(on)      ((void)(on))
+#define LINK_SET_CONSUMER(u)           ((void)(u))
 #else
 #define LINK_ACCUM_MOUSE(b, dx, dy, w) input_state_accum_mouse((b), (dx), (dy), (w))
 #define LINK_MOUSE_PRESENT(on)         input_state_set_mouse_present((on))
 #define LINK_SET_KEYBOARD(m, k)        input_state_set_keyboard((m), (k))
 #define LINK_KEYBOARD_PRESENT(on)      input_state_set_keyboard_present((on))
+#define LINK_SET_CONSUMER(u)           input_state_set_consumer((u))
 #endif
 
 /*
@@ -466,6 +491,12 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
         }
         mark_valid_frame(seq);
         LINK_SET_KEYBOARD(p[0], &p[1]);
+        break;
+
+    case LINK_TYPE_CONSUMER:
+        if (len != 2) return;
+        mark_valid_frame(seq);
+        LINK_SET_CONSUMER((uint16_t)p[0] | ((uint16_t)p[1] << 8));
         break;
 
     case LINK_TYPE_MODE:

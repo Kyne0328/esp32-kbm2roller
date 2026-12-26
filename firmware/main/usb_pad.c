@@ -585,6 +585,7 @@ bool usb_pad_send(const gamepad_state_t *state)
 #define PT_EP_IN            0x81 /* separate identity; endpoint numbering is independent */
 #define PT_REPORT_ID_KBD    1
 #define PT_REPORT_ID_MOUSE  2
+#define PT_REPORT_ID_CONSUMER 3
 
 static const uint8_t s_passthrough_hid_report_desc[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(PT_REPORT_ID_KBD)),
@@ -598,6 +599,10 @@ static const uint8_t s_passthrough_hid_report_desc[] = {
     0x16,0x00,0x80, 0x26,0xFF,0x7F, 0x75,0x10, 0x95,0x02, 0x81,0x06,
     0x09,0x38, 0x15,0x80, 0x25,0x7F, 0x75,0x08, 0x95,0x01, 0x81,0x06,
     0xC0,0xC0,
+    /* Consumer Control: one 16-bit usage from the physical keyboard media interface. */
+    0x05,0x0C, 0x09,0x01, 0xA1,0x01, 0x85,PT_REPORT_ID_CONSUMER,
+    0x15,0x00, 0x26,0xFF,0x03, 0x19,0x00, 0x2A,0xFF,0x03,
+    0x75,0x10, 0x95,0x01, 0x81,0x00, 0xC0,
 };
 
 static const uint8_t *passthrough_report_descriptor(void)
@@ -657,6 +662,9 @@ static uint8_t s_pt_last_sent_buttons;
 static uint8_t s_pt_mods;
 static uint8_t s_pt_keys[HID_KEYS_MAX];
 static bool s_pt_kbd_dirty;
+static uint16_t s_pt_consumer;
+static uint16_t s_pt_last_sent_consumer;
+static bool s_pt_consumer_dirty;
 
 void usb_pad_request_mode(bool passthrough)
 {
@@ -750,6 +758,9 @@ bool usb_pad_service_mode(void)
     s_pt_last_sent_buttons = 0;
     s_pt_dx = s_pt_dy = s_pt_wheel = 0;
     s_pt_kbd_dirty = false;
+    s_pt_consumer = 0;
+    s_pt_last_sent_consumer = 0;
+    s_pt_consumer_dirty = true;
     return s_passthrough;
 }
 
@@ -766,6 +777,10 @@ bool usb_pad_service_mode(void)
     if (state->mouse_buttons != s_pt_buttons) {
         s_pt_buttons = state->mouse_buttons;
     }
+    if (state->consumer_usage != s_pt_consumer) {
+        s_pt_consumer = state->consumer_usage;
+        s_pt_consumer_dirty = true;
+    }
     if (state->modifiers != s_pt_mods ||
         memcmp(state->keys, s_pt_keys, sizeof(s_pt_keys)) != 0) {
         s_pt_mods = state->modifiers;
@@ -778,6 +793,7 @@ bool usb_pad_service_mode(void)
          * Absolute held button/key state remains available for the new host session. */
         s_pt_dx = s_pt_dy = s_pt_wheel = 0;
         s_pt_kbd_dirty = true;
+        s_pt_consumer_dirty = true;
         s_pt_last_sent_buttons = 0;
         return false;
     }
@@ -798,6 +814,19 @@ bool usb_pad_service_mode(void)
         }
         s_usb_reports_queued++;
         s_pt_kbd_dirty = false;
+        return true;
+    }
+
+    if (s_pt_consumer_dirty || s_pt_consumer != s_pt_last_sent_consumer) {
+        uint8_t payload[2] = {(uint8_t)s_pt_consumer,
+                              (uint8_t)(s_pt_consumer >> 8)};
+        if (!tud_hid_report(PT_REPORT_ID_CONSUMER, payload, sizeof(payload))) {
+            s_usb_reports_busy++;
+            return false;
+        }
+        s_usb_reports_queued++;
+        s_pt_last_sent_consumer = s_pt_consumer;
+        s_pt_consumer_dirty = false;
         return true;
     }
 
