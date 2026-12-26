@@ -961,7 +961,7 @@
   async function connectDevice(device) {
     if (state.connecting) return;
     const replacing = state.connected;
-    if (replacing && state.unsaved &&
+    if (replacing && (state.unsaved || state.liveWriteTimer !== null) &&
         !window.confirm("The current bridge has unsaved live settings. Switch without saving them?"))
       return;
     state.connecting = true;
