@@ -71,6 +71,9 @@ endif()
 # Inter-chip UART link: used by both the BLE split (ESP Thread BR board) and the USB split.
 if(NOT CONFIG_APP_LINK_DISABLED)
     list(APPEND srcs "chip_link.c" "link_motion_backlog.c")
+    if(CONFIG_APP_LINK_BACKCHANNEL)
+        list(APPEND srcs "link_management.c")
+    endif()
 endif()
 
 idf_component_register(

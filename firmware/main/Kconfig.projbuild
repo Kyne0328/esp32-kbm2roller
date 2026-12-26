@@ -237,6 +237,17 @@ menu "HID bridge (application configuration)"
             means the peer really is gone. On timeout the receiver clears the mouse state,
             otherwise a button held at the moment the link died would stay held forever.
 
+    config APP_LINK_BACKCHANNEL
+        bool "Enable optional bidirectional capability negotiation (requires 2 UART wires)"
+        depends on APP_LINK_SENDER || APP_LINK_RECEIVER
+        default n
+        help
+            Requires an extra dedicated crossover wire from pad TX GPIO4 to
+            input RX GPIO5 on the two ESP32-S3 boards. Both sides must enable
+            this setting and configure both UART pins. Does not enable external
+            injection or a general USB control proxy. Existing one-way builds
+            retain their exact behavior.
+
     config APP_LINK_PROBE_RX
         bool "Link diagnostics: sweep candidate RX pins to find the peer"
         depends on APP_LINK_RECEIVER

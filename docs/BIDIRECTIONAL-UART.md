@@ -1,0 +1,30 @@
+# Optional UART backchannel: hardware and scope
+
+ESP32-KK's main production build remains one-way: the USB input ESP32-S3
+(GPIO4 TX) is wired to the USB pad ESP32-S3 (GPIO5 RX). A second wire is
+**not present in the original documented wiring**.
+
+For opt-in management negotiation, add a *second* crossover:
+- input ESP32-S3 GPIO4 TX -> pad ESP32-S3 GPIO5 RX (existing wire).
+- pad ESP32-S3 GPIO4 TX -> input ESP32-S3 GPIO5 RX (new wire).
+- share ground and keep connections short. Never attach an output to another output.
+
+Enable \`CONFIG_APP_LINK_BACKCHANNEL=y\` on **both** firmware builds and set:
+- input \`CONFIG_APP_LINK_TX_GPIO=4\`, \`CONFIG_APP_LINK_RX_GPIO=5\`.
+- pad \`CONFIG_APP_LINK_TX_GPIO=4\`, \`CONFIG_APP_LINK_RX_GPIO=5\`.
+
+The option is intentionally **disabled in checked-in defaults**, so existing
+hardware isn't affected. Flash both chips before evaluating the backchannel.
+
+The management envelope is versioned and bounded:
+- Existing CRC8 + sync + sequence framing is unchanged.
+- Type 0x10 is a 4-byte capability request: version, op, request ID, reserved.
+- Type 0x11 is a 5-byte reply: version, op, request ID, status, capability bits.
+- Input-side probes every two seconds; device replies with supported mode bits.
+- Wrong versions, IDs, commands, lengths, or CRCs are rejected.
+- No request can inject input or switch USB mode.
+
+This is a **functional compatibility handshake**, not complete bidirectional
+USB descriptor transfer or Medius-protocol compatibility. Frame fragmentation,
+acknowledged transfers, USB control forwarding, and real hardware loopback
+remain separately required before claiming transparent USB proxy support.

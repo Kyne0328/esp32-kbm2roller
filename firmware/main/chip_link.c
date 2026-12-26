@@ -4,6 +4,9 @@
 #include "link_motion_backlog.h"
 #include "link_health.h"
 #include "host_diag_wire.h"
+#if CONFIG_APP_LINK_BACKCHANNEL
+#include "link_management.h"
+#endif
 #if CONFIG_APP_LINK_SENDER && CONFIG_APP_USB_HID_HOST
 #include "usb_hid_host.h"
 #endif
@@ -46,6 +49,8 @@ static const char *TAG = "link";
 #define LINK_TYPE_MODE      0x04 /* 0 = gamepad, 1 = passthrough                 */
 #define LINK_TYPE_CONSUMER  0x05 /* physical consumer usage u16, zero release  */
 #define LINK_TYPE_HOST_STATS 0x06 /* read-only USB host metadata, 8 bytes       */
+#define LINK_TYPE_MGMT_REQUEST 0x10 /* versioned internal capabilities query   */
+#define LINK_TYPE_MGMT_REPLY   0x11 /* correlated internal capabilities reply  */
 
 #define LINK_PRESENT_MOUSE    0x01
 #define LINK_PRESENT_KEYBOARD 0x02
@@ -141,6 +146,11 @@ static portMUX_TYPE s_mouse_backlog_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_mouse_backlog_pending;
 static volatile uint8_t s_presence;
 static uint8_t s_tx_seq;
+#if CONFIG_APP_LINK_BACKCHANNEL
+static volatile uint8_t s_pending_mgmt_id;
+static volatile uint32_t s_management_responses;
+static volatile uint8_t s_peer_capabilities;
+#endif
 static uint8_t s_latest_mouse_buttons;
 static uint8_t s_latest_keyboard_mods;
 static uint8_t s_latest_keyboard_keys[6];
@@ -306,6 +316,9 @@ static void sender_task(void *arg)
 #endif
     int64_t last_stat_us = esp_timer_get_time();
     uint32_t stat_frames = 0;
+#if CONFIG_APP_LINK_BACKCHANNEL
+    int64_t last_management_us = 0;
+#endif
 
     for (;;) {
         link_evt_t evt;
@@ -346,6 +359,16 @@ static void sender_task(void *arg)
         }
 
         int64_t now = esp_timer_get_time();
+#if CONFIG_APP_LINK_BACKCHANNEL
+        if (now - last_management_us >= 2000000) {
+            last_management_us = now;
+            uint8_t request[LINK_MGMT_REQ_LEN];
+            const uint8_t id = (uint8_t)(s_pending_mgmt_id + 1);
+            s_pending_mgmt_id = id;
+            link_mgmt_encode_request(id, request);
+            frame_send(LINK_TYPE_MGMT_REQUEST, request, sizeof(request));
+        }
+#endif
 #if CONFIG_APP_USB_HID_HOST
         if (now - last_host_stats_us >= 1000000) {
             last_host_stats_us = now;
@@ -416,6 +439,55 @@ static void sender_task(void *arg)
     }
 }
 
+
+#if CONFIG_APP_LINK_BACKCHANNEL
+/* Reverse UART is a separate wire; sender TX task is never a UART reader. */
+static void backchannel_receive_task(void *arg)
+{
+    (void)arg;
+    enum { SYNC0, SYNC1, TYPE, SEQ, LEN, PAYLOAD, CRC } state = SYNC0;
+    uint8_t type = 0, seq = 0, len = 0, used = 0;
+    uint8_t payload[LINK_PAYLOAD_MAX];
+    for (;;) {
+        uint8_t byte = 0;
+        if (uart_read_bytes(CONFIG_APP_LINK_UART_PORT, &byte, 1,
+                            pdMS_TO_TICKS(100)) != 1) continue;
+        switch (state) {
+        case SYNC0: state = byte == LINK_SYNC0 ? SYNC1 : SYNC0; break;
+        case SYNC1: state = byte == LINK_SYNC1 ? TYPE :
+                              byte == LINK_SYNC0 ? SYNC1 : SYNC0; break;
+        case TYPE: type = byte; state = SEQ; break;
+        case SEQ: seq = byte; state = LEN; break;
+        case LEN:
+            len = byte;
+            used = 0;
+            state = len > LINK_PAYLOAD_MAX ? SYNC0 : len ? PAYLOAD : CRC;
+            break;
+        case PAYLOAD:
+            payload[used++] = byte;
+            if (used == len) state = CRC;
+            break;
+        case CRC: {
+            uint8_t check[LINK_PAYLOAD_MAX + 3] = {type, seq, len};
+            memcpy(&check[3], payload, len);
+            if (crc8(check, (size_t)len + 3) == byte &&
+                type == LINK_TYPE_MGMT_REPLY) {
+                link_mgmt_reply_t response;
+                if (link_mgmt_decode_reply(payload, len, &response) &&
+                    response.id == s_pending_mgmt_id) {
+                    s_management_responses++;
+                    s_peer_capabilities = response.capabilities;
+                    ESP_LOGI(TAG, "pad capabilities 0x%02x, reply %" PRIu32,
+                             response.capabilities, s_management_responses);
+                }
+            }
+            state = SYNC0;
+            break;
+        }
+        }
+    }
+}
+#endif
 #endif /* CONFIG_APP_LINK_SENDER */
 
 /* ---------------------------------------------------------------------- receiver */
@@ -432,6 +504,20 @@ static bool s_have_rx_seq;
 static uint8_t s_expected_rx_seq;
 #endif
 static uint8_t s_peer_present;
+#if CONFIG_APP_LINK_BACKCHANNEL
+static uint8_t s_reverse_tx_sequence;
+static void management_send_reply(const uint8_t *payload, uint8_t len)
+{
+    uint8_t packet[LINK_FRAME_MAX] = {
+        LINK_SYNC0, LINK_SYNC1, LINK_TYPE_MGMT_REPLY, s_reverse_tx_sequence++, len
+    };
+    memcpy(&packet[5], payload, len);
+    packet[5 + len] = crc8(&packet[2], (size_t)len + 3);
+    const int n = (int)len + 6;
+    if (uart_write_bytes(CONFIG_APP_LINK_UART_PORT, (const char *)packet, n) != n)
+        ESP_LOGW(TAG, "management reply UART TX failed");
+}
+#endif
 static host_diag_wire_t s_host_diag;
 static bool s_host_diag_seen;
 static uint32_t s_host_diag_tick;
@@ -515,6 +601,31 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
         mark_valid_frame(seq);
         LINK_SET_KEYBOARD(p[0], &p[1]);
         break;
+
+#if CONFIG_APP_LINK_BACKCHANNEL
+    case LINK_TYPE_MGMT_REQUEST: {
+        link_mgmt_request_t request;
+        if (!link_mgmt_decode_request(p, len, &request)) return;
+        mark_valid_frame(seq);
+        uint8_t caps = 0;
+#if CONFIG_APP_USB_PAD
+        caps |= LINK_MGMT_CAP_XINPUT;
+#endif
+#if CONFIG_APP_USB_PASSTHROUGH
+        caps |= LINK_MGMT_CAP_NATIVE_HID;
+#endif
+#if CONFIG_APP_BLE_CONFIG
+        caps |= LINK_MGMT_CAP_BLE_CONFIG;
+#endif
+#if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+        caps |= LINK_MGMT_CAP_ACTIONS;
+#endif
+        uint8_t response[LINK_MGMT_REPLY_LEN];
+        link_mgmt_encode_reply(&request, caps, response);
+        management_send_reply(response, sizeof(response));
+        break;
+    }
+#endif
 
     case LINK_TYPE_HOST_STATS:
         if (len != 8) return;
@@ -792,6 +903,12 @@ esp_err_t chip_link_start(void)
 #if CONFIG_APP_LINK_DISABLED
     return ESP_OK;
 #else
+#if CONFIG_APP_LINK_BACKCHANNEL
+    if (CONFIG_APP_LINK_TX_GPIO < 0 || CONFIG_APP_LINK_RX_GPIO < 0) {
+        ESP_LOGE(TAG, "bidirectional link requires physical TX and RX pins on both chips");
+        return ESP_ERR_INVALID_ARG;
+    }
+#endif
     esp_err_t err = link_uart_init();
     if (err != ESP_OK) {
         return err;
@@ -806,6 +923,10 @@ esp_err_t chip_link_start(void)
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "mode: sender (mouse -> host chip)");
+#if CONFIG_APP_LINK_BACKCHANNEL
+    if (xTaskCreate(backchannel_receive_task, "link_mgmt_rx", 3072, NULL, 5, NULL) != pdPASS)
+        return ESP_ERR_NO_MEM;
+#endif
 #endif
 
 #if CONFIG_APP_LINK_RECEIVER
