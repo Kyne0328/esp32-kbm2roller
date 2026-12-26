@@ -53,6 +53,9 @@
 #include "input_spring.h"
 #include "input_variation.h"
 #include "input_right_stick.h"
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+#include "movement_actions.h"
+#endif
 #include "esp_random.h"
 #include "sdkconfig.h"
 
@@ -301,6 +304,20 @@ static void mapper_task(void *arg)
     input_transition_init(&ads, 100);
     input_transition_init(&trigger_l, 0);
     input_transition_init(&trigger_r, 0);
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+    movement_actions_t actions;
+    movement_actions_init(&actions);
+    movement_actions_config_t action_cfg = actions.config;
+    action_cfg.tap_pulse_ms = CONFIG_APP_ACTION_TAP_PULSE_MS;
+    action_cfg.tap_duration_ms = CONFIG_APP_ACTION_TAP_DURATION_MS;
+    action_cfg.neo_step_ms = CONFIG_APP_ACTION_NEO_STEP_MS;
+    action_cfg.bunny_period_ms = CONFIG_APP_ACTION_BUNNY_PERIOD_MS;
+    action_cfg.bunny_down_ms = CONFIG_APP_ACTION_BUNNY_DOWN_MS;
+    action_cfg.super_stagger_ms = CONFIG_APP_ACTION_SUPER_STAGGER_MS;
+    action_cfg.super_hold_ms = CONFIG_APP_ACTION_SUPER_HOLD_MS;
+    action_cfg.mantle_jump_gap_ms = CONFIG_APP_ACTION_MANTLE_GAP_MS;
+    movement_actions_set_config(&actions, &action_cfg);
+#endif
 
     gamepad_state_t prev_logged = {0};
     int64_t last_log_us = 0;
@@ -339,10 +356,17 @@ static void mapper_task(void *arg)
             };
             ble_config_set_telemetry(&telemetry);
 #endif
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+            if (usb_pad_is_ready()) movement_actions_step(&actions, &in, now);
+            else movement_actions_reset(&actions);
+#endif
             IO_PASSTHROUGH_SEND(&in);
             continue;
         }
 
+#if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+        movement_actions_reset(&actions);
+#endif
         bool profile_combo = profile_hotkey_down(&in);
         if (profile_combo && !profile_hotkey_was_down) {
             esp_err_t err = bridge_profile_cycle();

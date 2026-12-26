@@ -1,0 +1,129 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../firmware/main/movement_actions.h"
+#define F6 0x3f
+#define F7 0x40
+#define F8 0x41
+#define F9 0x42
+#define F10 0x43
+#define W 0x1a
+#define A 0x04
+#define D 0x07
+#define E 0x08
+#define S 0x16
+#define SPACE 0x2c
+#define ESC 0x29
+
+static bool has(const hid_input_state_t *s, uint8_t key)
+{
+    for (int i = 0; i < HID_KEYS_MAX; ++i)
+        if (s->keys[i] == key) return true;
+    return false;
+}
+static hid_input_state_t step(movement_actions_t *e,
+                               hid_input_state_t physical, int ms)
+{
+    movement_actions_step(e, &physical, (int64_t)ms * 1000);
+    return physical;
+}
+int main(void)
+{
+    movement_actions_t e;
+    movement_actions_init(&e);
+    hid_input_state_t p = {.keyboard_connected = true};
+    p.keys[0] = A; p.keys[1] = F6;
+    hid_input_state_t o = step(&e, p, 0);
+    assert(has(&o, A) && has(&o, W) && !has(&o, F6));
+    o = step(&e, p, 20);
+    assert(has(&o, A) && !has(&o, W));
+    o = step(&e, p, 36);
+    assert(has(&o, W));
+    o = step(&e, p, 240);
+    assert(!has(&o, W));
+    p.keys[1] = 0;
+    o = step(&e, p, 250);
+    assert(e.active == MOVEMENT_ACTION_NONE && has(&o, A));
+
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F7}};
+    o = step(&e, p, 0);
+    assert(has(&o, W) && !has(&o, F7));
+    o = step(&e, p, 46);
+    assert(has(&o, W) && has(&o, D));
+    o = step(&e, p, 92);
+    assert(has(&o, D) && !has(&o, W));
+    p.keys[0] = 0;
+    o = step(&e, p, 100);
+    assert(e.active == MOVEMENT_ACTION_NONE && !has(&o, D));
+
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F8, A}};
+    o = step(&e, p, 0);
+    assert(has(&o, A) && has(&o, SPACE));
+    o = step(&e, p, 30);
+    assert(has(&o, A) && !has(&o, SPACE));
+    o = step(&e, p, 125);
+    assert(has(&o, SPACE));
+    p.keys[0] = 0;
+    o = step(&e, p, 130);
+    assert(!has(&o, SPACE) && has(&o, A));
+
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F9}};
+    o = step(&e, p, 0);
+    assert(has(&o, SPACE) && (o.modifiers & 1u) == 0);
+    p.keys[0] = 0; /* one-shot sequence completes even after release */
+    o = step(&e, p, 9);
+    assert(has(&o, SPACE) && (o.modifiers & 1u));
+    o = step(&e, p, 49);
+    assert(!has(&o, SPACE) && o.modifiers == 0);
+    assert(e.active == MOVEMENT_ACTION_NONE);
+
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F10}};
+    o = step(&e, p, 0);
+    assert(has(&o, S) && !has(&o, F10));
+    p.keys[0] = 0;
+    o = step(&e, p, 31);
+    assert(has(&o, E) && !has(&o, S));
+    o = step(&e, p, 60);
+    assert(has(&o, SPACE));
+    o = step(&e, p, 88);
+    assert(!has(&o, SPACE));
+    o = step(&e, p, 99);
+    assert(has(&o, SPACE));
+    o = step(&e, p, 130);
+    assert(!has(&o, SPACE) && e.active == MOVEMENT_ACTION_NONE);
+
+    /* Physical ownership: don't release a physical jump across synthetic offs. */
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F8, SPACE, A}};
+    o = step(&e, p, 0);
+    assert(has(&o, SPACE) && has(&o, A));
+    o = step(&e, p, 40);
+    assert(has(&o, SPACE) && has(&o, A));
+
+    /* Multiple hotkeys and Escape cancel without creating held output. */
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F7, F8}};
+    o = step(&e, p, 0);
+    assert(e.active == MOVEMENT_ACTION_NONE && !has(&o, W) && !has(&o, SPACE));
+    p.keys[0] = F8; p.keys[1] = ESC;
+    o = step(&e, p, 15);
+    assert(e.active == MOVEMENT_ACTION_NONE && has(&o, ESC) && !has(&o, SPACE));
+    p.keyboard_connected = false;
+    o = step(&e, p, 20);
+    assert(e.active == MOVEMENT_ACTION_NONE);
+
+    /* Repeated full keyboard remains intact; synthetic addition is best effort. */
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true,
+                            .keys = {F8, A, D, S, E, 0x09}};
+    o = step(&e, p, 0);
+    assert(has(&o, A) && has(&o, D) && has(&o, S) && has(&o, E));
+    assert(!has(&o, F8) && has(&o, SPACE));
+
+    puts("native movement action tests passed");
+    return 0;
+}

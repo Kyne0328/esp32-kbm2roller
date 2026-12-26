@@ -84,3 +84,6 @@ CONFIG_APP_MOUSE_SCALE_DIV=64
 # polled every millisecond. Measured from the PC side, not assumed: 250 Hz requested on a 100 Hz
 # tick produced 97 Hz. At 1000 Hz the period is expressible exactly.
 CONFIG_FREERTOS_HZ=1000
+
+# Native HID movement profiles (F6-F10); XInput mode remains untouched.
+CONFIG_APP_NATIVE_MOVEMENT_ACTIONS=y

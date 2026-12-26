@@ -363,6 +363,67 @@ menu "HID bridge (application configuration)"
             Ctrl+Alt was picked because both modifiers are visible in the boot-protocol report
             and the pair is rare in games, where a stray toggle would be costly.
 
+
+    menu "Native movement-action profiles"
+        depends on APP_USB_PAD && APP_USB_PASSTHROUGH
+
+        config APP_NATIVE_MOVEMENT_ACTIONS
+            bool "Enable opt-in native keyboard action hotkeys F6-F10"
+            default n
+            help
+                Native HID only, with physical key ownership preserved. F6 tap,
+                F7 directional sweep, F8 jump pulse, F9 jump+crouch sequence,
+                F10 mantle-cancel/interact/double-jump sequence. No XInput macros.
+
+        config APP_ACTION_TAP_PULSE_MS
+            int "Tap strafe half-cycle [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 2 100
+            default 18
+
+        config APP_ACTION_TAP_DURATION_MS
+            int "Tap strafe maximum duration [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 50 500
+            default 240
+
+        config APP_ACTION_NEO_STEP_MS
+            int "Neo strafe directional phase [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 5 250
+            default 46
+
+        config APP_ACTION_BUNNY_PERIOD_MS
+            int "Bunny hop pulse period [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 40 500
+            default 125
+
+        config APP_ACTION_BUNNY_DOWN_MS
+            int "Bunny hop press duration [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 2 30
+            default 24
+
+        config APP_ACTION_SUPER_STAGGER_MS
+            int "Superglide jump-to-crouch delay [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 1 25
+            default 8
+
+        config APP_ACTION_SUPER_HOLD_MS
+            int "Superglide total hold duration [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 30 120
+            default 48
+
+        config APP_ACTION_MANTLE_GAP_MS
+            int "Mantle jump gap between jump pulses [ms]"
+            depends on APP_NATIVE_MOVEMENT_ACTIONS
+            range 2 150
+            default 12
+    endmenu
+
     config APP_DEBUG_PAD_RATE_PROBE
         bool "Diagnostics: force a different pad report every tick, to measure the transport"
         depends on APP_ENABLE_GAMEPAD || APP_USB_PAD

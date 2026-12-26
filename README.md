@@ -370,6 +370,20 @@ A single supported ESP32 can run the BLE-only bridge. See the build defaults und
 
 ---
 
+## Native movement-action profiles
+
+The native keyboard/mouse identity supports opt-in F6-F10 action hotkeys
+for tap-strafe input pulses, an eight-direction strafe sequence, bunny-hop
+pulses, a timed jump/crouch sequence, and a manually triggered mantle-jump
+sequence. These operate **only in native HID mode**, preserve physical
+input ownership, and do not claim to infer in-game mantle/ground state.
+Timing options are currently configured in `s3pad` menuconfig.
+
+See [docs/MOVEMENT-ACTIONS.md](docs/MOVEMENT-ACTIONS.md) for controls,
+limitations, and verification.
+
+---
+
 ## Passthrough mode
 
 <code>Ctrl+Alt+G</code> switches the USB device between the controller identity and plain keyboard/mouse passthrough.
