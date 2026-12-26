@@ -531,6 +531,11 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
         uint8_t data[128];
         size_t len = 0;
         if (hid_host_device_get_raw_input_report_data(dev, data, sizeof(data), &len) != ESP_OK) {
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+            if (proxy_slot_for(params.addr, params.iface_num) >= 0 &&
+                chip_link_mode_is_passthrough())
+                chip_link_proxy_fail_safe();
+#endif
             return;
         }
 
@@ -624,6 +629,11 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
     case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR:
         __atomic_fetch_add(&s_transfer_errors, 1, __ATOMIC_RELAXED);
         ESP_LOGW(TAG, "transfer error on addr %u iface %u", params.addr, params.iface_num);
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+        if (proxy_slot_for(params.addr, params.iface_num) >= 0 &&
+            chip_link_mode_is_passthrough())
+            chip_link_proxy_fail_safe();
+#endif
         break;
 
     default:

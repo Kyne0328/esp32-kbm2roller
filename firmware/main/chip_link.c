@@ -242,14 +242,20 @@ static bool proxy_stage(uint8_t slot, uint8_t address, uint8_t iface,
 bool chip_link_proxy_submit_descriptor(uint8_t slot, uint8_t address, uint8_t iface,
                                        const uint8_t *report_desc, uint16_t len)
 {
-    return report_desc && len &&
-           proxy_stage(slot, address, iface, LINK_PROXY_KIND_DESCRIPTOR, report_desc, len);
+    const bool valid = report_desc && len && len <= LINK_PROXY_CAPACITY - 2;
+    if (!valid) return false;
+    const bool accepted = proxy_stage(slot, address, iface,
+                                      LINK_PROXY_KIND_DESCRIPTOR, report_desc, len);
+    if (!accepted) chip_link_proxy_fail_safe();
+    return accepted;
 }
 void chip_link_proxy_submit_detach(uint8_t slot, uint8_t address, uint8_t iface)
 {
-    if (!proxy_stage(slot, address, iface, LINK_PROXY_KIND_DETACH, NULL, 0))
+    if (!proxy_stage(slot, address, iface, LINK_PROXY_KIND_DETACH, NULL, 0)) {
         ESP_LOGE(TAG, "proxy detach staging full slot=%u addr=%u iface=%u",
                  slot, address, iface);
+        chip_link_proxy_fail_safe();
+    }
 }
 bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
                                 const uint8_t *data, uint8_t len)
@@ -288,7 +294,10 @@ static void proxy_send_snapshot_tick(int64_t now)
     if (s_proxy_ack_pending) {
         uint8_t ack[2] = {s_proxy_ack_token, s_proxy_ack_code};
         s_proxy_ack_pending = false;
-        (void)link_proxy_tx_ack(&s_proxy_tx, ack, sizeof(ack));
+        const uint8_t was = s_proxy_tx.state;
+        const bool completed = link_proxy_tx_ack(&s_proxy_tx, ack, sizeof(ack));
+        if (was == 4 && !completed && s_proxy_tx.state == 0)
+            chip_link_proxy_fail_safe();
     }
     if (!s_proxy_tx.state && s_proxy_descriptor_pending) {
         uint16_t length;
@@ -307,9 +316,14 @@ static void proxy_send_snapshot_tick(int64_t now)
                                   kind, slot, s_proxy_stage_buf, length);
     }
     uint8_t type, payload[LINK_PROXY_FRAME_LIMIT], len;
+    const uint8_t was = s_proxy_tx.state;
     if (link_proxy_tx_poll(&s_proxy_tx, (uint32_t)(now / 1000),
-                           &type, payload, &len))
+                           &type, payload, &len)) {
         (void)frame_send(type, payload, len);
+    } else if (was == 4 && s_proxy_tx.state == 0) {
+        /* Descriptor/detach retries exhausted; the pad may hold stale keys. */
+        chip_link_proxy_fail_safe();
+    }
 }
 #endif
 static uint8_t s_latest_mouse_buttons;
