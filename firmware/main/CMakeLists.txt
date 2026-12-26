@@ -18,7 +18,6 @@ if(CONFIG_APP_BLE_CONFIG)
 endif()
 if(CONFIG_APP_OTA_DELIVERY OR CONFIG_APP_OTA_LINK_RX)
     list(APPEND srcs "ota_ble.c")
-    list(APPEND reqs mbedtls)
 endif()
 
 if(CONFIG_APP_ENABLE_HID_HOST)
@@ -91,5 +90,5 @@ idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "."
     REQUIRES ${reqs}
-    PRIV_REQUIRES spi_flash esp_app_format app_update
+    PRIV_REQUIRES spi_flash esp_app_format app_update mbedtls
 )
