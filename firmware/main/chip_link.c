@@ -331,6 +331,12 @@ static volatile uint8_t s_mode; /* 0 = gamepad, 1 = passthrough */
 void chip_link_set_mode(bool passthrough)
 {
     s_mode = passthrough ? 1 : 0;
+#if CONFIG_APP_USB_PROXY
+    /* A lost raw report latches fail-closed until the user explicitly returns
+     * to XInput, then re-enters native mode. Avoid automatically rearming
+     * a possibly stuck input session. */
+    if (!passthrough) s_proxy_fail_safe = false;
+#endif
     /*
      * Sent immediately so the switch feels instant, and then repeated with every keepalive by
      * the sender task. The repetition is what makes it robust: the mode is ABSOLUTE state, so
