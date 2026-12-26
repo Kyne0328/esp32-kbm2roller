@@ -791,6 +791,11 @@ bool usb_pad_proxy_raw_input(uint8_t address, uint8_t iface,
     memcpy(next.bytes, data, length);
     if (xQueueSend(s_proxy_reports, &next, 0) != pdPASS) {
         ++s_proxy_dropped;
+        /* A dropped release can leave a held physical key stuck in the PC.
+         * Fail closed by restoring the generic HID backend via USB
+         * re-enumeration instead of continuing corrupted raw state. */
+        s_proxy_requested = false;
+        ESP_LOGW(TAG, "proxy queue overflow, reverting to generic HID output");
         return false;
     }
     return true;
@@ -1164,7 +1169,7 @@ void usb_pad_get_stats(usb_pad_stats_t *out)
 esp_err_t usb_pad_start(void)
 {
 #if CONFIG_APP_USB_PROXY
-    s_proxy_reports = xQueueCreate(8, sizeof(proxy_hid_report_t));
+    s_proxy_reports = xQueueCreate(16, sizeof(proxy_hid_report_t));
     if (!s_proxy_reports) return ESP_ERR_NO_MEM;
 #endif
     esp_err_t err = install_identity(false);

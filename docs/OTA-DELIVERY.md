@@ -15,3 +15,7 @@ Only **the pad ESP32** is updatable over this BLE service. The separate input-ho
 The optional `s3inputota` build uses two OTA slots, a physically confirmed OTA receiver, and the reverse UART wire. The matching `s3padota2` build retains the pad BLE uploader and relays image chunks with per-chunk ACK over UART. In the Windows app select **Physical input host (two-wire OTA)**. Hold the **input board's** GPIO0 button when beginning; the input firmware independently checks that button. Each 16-byte BLE chunk is acknowledged by the remote writer before the desktop proceeds, and the input board validates SHA-256 and the ESP-IDF image before selecting its next boot slot. Restart that board deliberately when successful.
 
 Both boards must first receive their optional dual-slot partition configuration using a wired maintenance flash. Upgrading from single-app to dual-slot cannot safely be done as an in-place OTA migration. Interrupted updates, UART retries and bootloader rollback require physical acceptance tests before production deployment.
+
+## Image role enforcement
+
+Both optional OTA builds embed a distinct role marker. The device writer scans all firmware bytes, including chunks that split the marker, and rejects images without the appropriate **pad** or **input-host** marker before updating the boot partition. The Windows uploader also checks the same marker and rejects cross-board images before transfer. This is an accidental cross-flash safeguard, not a cryptographic signature. Firmware signing/secure boot remains recommended for production.

@@ -99,6 +99,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/movement_actions.c" "$root/tests/test_movement_actions.c" -o "$out"
 "$out"
 
+out="$root/.native-test-ota-role"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
+  "$root/firmware/main/ota_image_role.c" "$root/tests/test_ota_image_role.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-input-trace"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/input_trace.c" "$root/tests/test_input_trace_ring.c" -o "$out"

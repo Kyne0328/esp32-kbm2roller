@@ -1145,6 +1145,17 @@ async fn upload_ota_image(
     }
     let image_len =
         u32::try_from(image.len()).map_err(|_| "firmware image is too large".to_string())?;
+    const PAD_MARKER: &[u8] = b"ESP32KK_OTA_PAD_ROLE_V1";
+    const INPUT_MARKER: &[u8] = b"ESP32KK_OTA_INPUT_ROLE_V1";
+    let contains = |needle: &[u8]| image.windows(needle.len()).any(|window| window == needle);
+    let valid_role = match target {
+        0 => contains(PAD_MARKER) && !contains(INPUT_MARKER),
+        1 => contains(INPUT_MARKER) && !contains(PAD_MARKER),
+        _ => false,
+    };
+    if !valid_role {
+        return Err("firmware is missing the matching pad/input OTA image role marker".to_string());
+    }
     let digest = Sha256::digest(&image);
     ota_command(conn, 1, &image_len.to_le_bytes(), target).await?;
     let send_result: Result<(), String> = async {

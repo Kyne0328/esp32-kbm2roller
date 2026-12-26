@@ -17,7 +17,7 @@ if(CONFIG_APP_BLE_CONFIG)
     list(APPEND srcs "ble_config.c")
 endif()
 if(CONFIG_APP_OTA_DELIVERY OR CONFIG_APP_OTA_LINK_RX)
-    list(APPEND srcs "ota_ble.c")
+    list(APPEND srcs "ota_ble.c" "ota_image_role.c")
 endif()
 
 if(CONFIG_APP_ENABLE_HID_HOST)

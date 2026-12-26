@@ -1,5 +1,13 @@
 #include "sdkconfig.h"
 #include "ota_ble.h"
+#include "ota_image_role.h"
+#if CONFIG_APP_USB_PAD
+#define OTA_EXPECTED_ROLE OTA_ROLE_PAD_MARKER
+#elif CONFIG_APP_USB_HID_HOST
+#define OTA_EXPECTED_ROLE OTA_ROLE_INPUT_MARKER
+#else
+#error "OTA image writer must be built for a pad or input-host board"
+#endif
 #include "driver/gpio.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -20,6 +28,7 @@ typedef struct {
     int64_t last_activity_us;
     uint8_t target_hash[32];
     uint8_t hash_parts;
+    ota_role_scanner_t role_scanner;
     uint8_t state; /* 0=idle, 1=writing, 2=bootable, 3=failed */
     uint8_t error;
     bool active;
@@ -66,6 +75,9 @@ esp_err_t ota_ble_init(void)
     memset(&s_ota, 0, sizeof(s_ota));
     ESP_LOGW(TAG, "OTA update requires physical GPIO%d button held low at BEGIN",
              CONFIG_APP_OTA_CONFIRM_GPIO);
+    /* The string is intentionally embedded in the app image, so OTA receivers
+     * can identify build roles before selecting a boot partition. */
+    ESP_LOGI(TAG, "OTA image role: %s", OTA_EXPECTED_ROLE);
     return ESP_OK;
 }
 void ota_ble_status(uint8_t out[OTA_BLE_STATUS_SIZE])
@@ -138,6 +150,11 @@ esp_err_t ota_ble_control(const uint8_t packet[OTA_BLE_CONTROL_SIZE])
     if (operation == 4) { /* FINALIZE */
         if (s_ota.hash_parts != 3 || s_ota.received_size != s_ota.expected_size)
             return ESP_ERR_INVALID_STATE;
+        if (!s_ota.role_scanner.found) {
+            abort_transfer(9);
+            ESP_LOGE(TAG, "refusing OTA image intended for another ESP32 role");
+            return ESP_ERR_INVALID_ARG;
+        }
         uint8_t computed[32];
         const int hrc = mbedtls_sha256_finish(&s_ota.digest, computed);
         if (hrc != 0 || memcmp(computed, s_ota.target_hash, 32) != 0) {
@@ -182,6 +199,7 @@ esp_err_t ota_ble_data(const uint8_t *data, uint16_t len)
         abort_transfer(8);
         return ESP_FAIL;
     }
+    ota_role_scan(&s_ota.role_scanner, data + 4, count, OTA_EXPECTED_ROLE);
     s_ota.received_size += (uint32_t)count;
     s_ota.last_activity_us = esp_timer_get_time();
     return ESP_OK;
