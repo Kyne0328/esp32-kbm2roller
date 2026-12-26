@@ -83,6 +83,9 @@ static ble_uuid128_t s_ota_control_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_ota_data_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x12, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_physical_identity_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x16, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_native_proxy_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x10, 0x14, 0x64, 0xf3);
@@ -976,6 +979,32 @@ static int timeline_access(uint16_t conn_handle, uint16_t attr_handle,
 
 
 #if CONFIG_APP_USB_PROXY
+/* Not an arbitrary VID/PID setter: the pad can only expose metadata
+ * obtained from its own physically attached HID host peripherals. */
+static int physical_identity_access(uint16_t conn_handle, uint16_t attr_handle,
+                                    struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t status[12];
+        usb_pad_proxy_identity_status(status);
+        return append_flat(ctxt->om, status, sizeof(status));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t packet[2];
+        const int rc = copy_write(ctxt, packet, sizeof(packet));
+        if (rc) return rc;
+        if (packet[0] != 1 || packet[1] > 1) return BLE_ATT_ERR_UNLIKELY;
+        if (packet[1]) {
+            uint8_t status[12];
+            usb_pad_proxy_identity_status(status);
+            if (!(status[1] & 2u)) return BLE_ATT_ERR_UNLIKELY;
+        }
+        usb_pad_proxy_identity_request(packet[1] != 0);
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
 static int native_proxy_access(uint16_t conn_handle, uint16_t attr_handle,
                                struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -1139,6 +1168,12 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = native_proxy_access,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
                          BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_physical_identity_uuid.u,
+                .access_cb = physical_identity_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
             },
 #endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
