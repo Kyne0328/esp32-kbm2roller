@@ -4,6 +4,9 @@
 
 #include "sdkconfig.h"
 #include "ble_stack.h"
+#if CONFIG_APP_OTA_DELIVERY
+#include "ota_ble.h"
+#endif
 #if !CONFIG_APP_LINK_DISABLED
 #include "chip_link.h"
 #endif
@@ -72,6 +75,12 @@ static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
+static ble_uuid128_t s_ota_control_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x11, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_ota_data_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x12, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_native_proxy_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x10, 0x14, 0x64, 0xf3);
@@ -845,6 +854,40 @@ static int native_proxy_access(uint16_t conn_handle, uint16_t attr_handle,
 }
 #endif
 
+
+#if CONFIG_APP_OTA_DELIVERY
+static int ota_control_access(uint16_t conn_handle, uint16_t attr_handle,
+                              struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t status[OTA_BLE_STATUS_SIZE];
+        ota_ble_status(status);
+        return append_flat(ctxt->om, status, sizeof(status));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t packet[OTA_BLE_CONTROL_SIZE];
+        const int rc = copy_write(ctxt, packet, sizeof(packet));
+        if (rc != 0) return rc;
+        return ota_ble_control(packet) == ESP_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+static int ota_data_access(uint16_t conn_handle, uint16_t attr_handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
+    const uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+    if (len < 5 || len > OTA_BLE_CHUNK_MAX + 4)
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    uint8_t packet[OTA_BLE_CHUNK_MAX + 4];
+    if (os_mbuf_copydata(ctxt->om, 0, len, packet) != 0)
+        return BLE_ATT_ERR_UNLIKELY;
+    return ota_ble_data(packet, len) == ESP_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
+}
+#endif
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -855,6 +898,19 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = info_access,
                 .flags = BLE_GATT_CHR_F_READ,
             },
+#if CONFIG_APP_OTA_DELIVERY
+            {
+                .uuid = &s_ota_control_uuid.u,
+                .access_cb = ota_control_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_ota_data_uuid.u,
+                .access_cb = ota_data_access,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+            },
+#endif
             {
                 .uuid = &s_settings_uuid.u,
                 .access_cb = settings_access,
