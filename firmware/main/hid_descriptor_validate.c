@@ -13,7 +13,10 @@ hid_descriptor_status_t hid_descriptor_validate(const uint8_t *data, size_t len,
     globals_t saved[8];
     unsigned stack_depth = 0, collection_depth = 0;
     /* HID Input, Output and Feature each have separate sizes for the same Report ID. */
-    uint32_t report_bits[3][256] = {{0}};
+    /* Only Full-Speed bounded reports are accepted by our callers.
+     * Sixteen-bit counters halve the stack use in the USB-host callback
+     * compared with a 3 x 256 x uint32 table. */
+    uint16_t report_bits[3][256] = {{0}};
     bool used_untagged_report = false;
     bool any_input = false;
     bool uses_ids = false;
@@ -67,11 +70,11 @@ hid_descriptor_status_t hid_descriptor_validate(const uint8_t *data, size_t len,
                     return HID_DESCRIPTOR_REPORT_SIZE;
                 const uint64_t total = (uint64_t)g.bits * g.count;
                 const unsigned report_kind = tag == 8 ? 0u : tag == 9 ? 1u : 2u;
-                uint32_t *bits = &report_bits[report_kind][g.report_id];
-                if (total > UINT32_MAX - *bits) return HID_DESCRIPTOR_REPORT_TOO_LARGE;
-                *bits += (uint32_t)total;
+                uint16_t *bits = &report_bits[report_kind][g.report_id];
+                if (total > UINT16_MAX - *bits) return HID_DESCRIPTOR_REPORT_TOO_LARGE;
+                *bits += (uint16_t)total;
                 if (g.report_id == 0) used_untagged_report = true;
-                const uint32_t bytes = (*bits + 7u) / 8u +
+                const uint32_t bytes = ((uint32_t)*bits + 7u) / 8u +
                                        (uses_ids ? 1u : 0u);
                 if (bytes > max_report_bytes) return HID_DESCRIPTOR_REPORT_TOO_LARGE;
                 if (tag == 8) any_input = true;
