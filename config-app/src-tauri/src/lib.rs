@@ -33,6 +33,7 @@ const ACTION_TIMING_UUID: Uuid = Uuid::from_u128(0xf364140c_00b0_4240_ba50_05ca4
 const TRANSITION_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140d_00b0_4240_ba50_05ca45bf8abc);
 const TRACE_CONTROL_UUID: Uuid = Uuid::from_u128(0xf364140e_00b0_4240_ba50_05ca45bf8abc);
 const TRACE_RECORD_UUID: Uuid = Uuid::from_u128(0xf364140f_00b0_4240_ba50_05ca45bf8abc);
+const NATIVE_PROXY_UUID: Uuid = Uuid::from_u128(0xf3641410_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -54,6 +55,7 @@ struct BleConnection {
     transition_diagnostics: Option<Characteristic>,
     trace_control: Option<Characteristic>,
     trace_record: Option<Characteristic>,
+    native_proxy: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
     action_timing: Option<Characteristic>,
     control: Characteristic,
@@ -304,6 +306,32 @@ fn decode_native_transition_diagnostics(
         source_overflows: u32::from_le_bytes([data[2], data[3], data[4], data[5]]),
         output_overflows: u32::from_le_bytes([data[6], data[7], data[8], data[9]]),
         pending_transitions: data[10],
+    })
+}
+
+
+#[derive(Debug, Clone, Serialize)]
+struct NativeProxyStatus {
+    requested: bool,
+    available: bool,
+    active: bool,
+    address: u8,
+    interface_number: u8,
+    descriptor_length: u16,
+    dropped_reports: u32,
+}
+fn decode_native_proxy_status(bytes: &[u8]) -> Result<NativeProxyStatus, String> {
+    if bytes.len() != 12 || bytes[0] != 1 || bytes[1] & !7 != 0 {
+        return Err("invalid or unsupported native proxy status".to_string());
+    }
+    Ok(NativeProxyStatus {
+        requested: bytes[1] & 1 != 0,
+        available: bytes[1] & 2 != 0,
+        active: bytes[1] & 4 != 0,
+        address: bytes[2],
+        interface_number: bytes[3],
+        descriptor_length: u16::from_le_bytes([bytes[4], bytes[5]]),
+        dropped_reports: u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]),
     })
 }
 
@@ -864,6 +892,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == TRACE_RECORD_UUID),
+        native_proxy: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == NATIVE_PROXY_UUID),
         action_timing: peripheral
             .characteristics()
             .into_iter()
@@ -976,6 +1008,56 @@ async fn read_transport_diagnostics(
         diagnostics.transitions = Some(decode_native_transition_diagnostics(&transition_packet)?);
     }
     Ok(Some(diagnostics))
+}
+
+
+#[tauri::command]
+async fn read_native_proxy_status(
+    state: State<'_, AppState>,
+) -> Result<Option<NativeProxyStatus>, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(ch) = connection.native_proxy.as_ref() else {
+        return Ok(None);
+    };
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
+        .map_err(|err| format!("cannot read native proxy state: {err}"))?;
+    Ok(Some(decode_native_proxy_status(&bytes)?))
+}
+
+#[tauri::command]
+async fn set_native_proxy(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<NativeProxyStatus, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let ch = connection
+        .native_proxy
+        .as_ref()
+        .ok_or_else(|| "proxy transport is not supported on this firmware".to_string())?;
+    connection
+        .peripheral
+        .write(ch, &[1, u8::from(enabled)], WriteType::WithResponse)
+        .await
+        .map_err(|err| format!("could not select native proxy backend: {err}"))?;
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
+        .map_err(|err| format!("cannot verify native proxy state: {err}"))?;
+    let status = decode_native_proxy_status(&bytes)?;
+    if status.requested != enabled {
+        return Err("device did not retain the requested native backend".to_string());
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1641,6 +1723,8 @@ pub fn run() {
             disconnect_bridge,
             get_bridge_info,
             read_transport_diagnostics,
+            read_native_proxy_status,
+            set_native_proxy,
             get_trace_status,
             set_trace_enabled,
             clear_trace,
