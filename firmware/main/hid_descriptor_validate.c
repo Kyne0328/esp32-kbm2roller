@@ -12,7 +12,9 @@ hid_descriptor_status_t hid_descriptor_validate(const uint8_t *data, size_t len,
     globals_t g = {0};
     globals_t saved[8];
     unsigned stack_depth = 0, collection_depth = 0;
-    uint32_t report_bits[256] = {0};
+    /* HID Input, Output and Feature each have separate sizes for the same Report ID. */
+    uint32_t report_bits[3][256] = {{0}};
+    bool used_untagged_report = false;
     bool any_input = false;
     bool uses_ids = false;
     for (size_t i = 0; i < len;) {
@@ -64,18 +66,20 @@ hid_descriptor_status_t hid_descriptor_validate(const uint8_t *data, size_t len,
                 if (!g.bits || !g.count || g.bits > 32 || g.count > 2048)
                     return HID_DESCRIPTOR_REPORT_SIZE;
                 const uint64_t total = (uint64_t)g.bits * g.count;
-                uint32_t *bits = &report_bits[g.report_id];
+                const unsigned report_kind = tag == 8 ? 0u : tag == 9 ? 1u : 2u;
+                uint32_t *bits = &report_bits[report_kind][g.report_id];
                 if (total > UINT32_MAX - *bits) return HID_DESCRIPTOR_REPORT_TOO_LARGE;
                 *bits += (uint32_t)total;
+                if (g.report_id == 0) used_untagged_report = true;
                 const uint32_t bytes = (*bits + 7u) / 8u +
-                                       (uses_ids || g.report_id != 0 ? 1u : 0u);
+                                       (uses_ids ? 1u : 0u);
                 if (bytes > max_report_bytes) return HID_DESCRIPTOR_REPORT_TOO_LARGE;
                 if (tag == 8) any_input = true;
             }
         }
     }
     if (collection_depth || stack_depth) return HID_DESCRIPTOR_UNBALANCED_COLLECTION;
-    if (uses_ids && report_bits[0]) return HID_DESCRIPTOR_REPORT_ID;
+    if (uses_ids && used_untagged_report) return HID_DESCRIPTOR_REPORT_ID;
     return any_input ? HID_DESCRIPTOR_VALID : HID_DESCRIPTOR_EMPTY;
 }
 const char *hid_descriptor_status_name(hid_descriptor_status_t status)

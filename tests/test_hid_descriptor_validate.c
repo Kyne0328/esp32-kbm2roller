@@ -24,6 +24,32 @@ int main(void)
     const uint8_t invalid_id[] = {0x85,0x00,0x75,0x08,0x95,0x01,0x81,0x00};
     assert(hid_descriptor_validate(invalid_id, sizeof(invalid_id), 128) ==
            HID_DESCRIPTOR_REPORT_ID);
+    /* An HID device may have a full-sized 64-byte Input report AND a separate
+     * 64-byte Output report using the same ID. Their sizes are independent. */
+    const uint8_t bidirectional[] = {
+        0xA1,0x01, 0x85,0x01,
+        0x75,0x08, 0x95,0x3f, 0x81,0x02,
+        0x75,0x08, 0x95,0x3f, 0x91,0x02,
+        0x75,0x08, 0x95,0x3f, 0xB1,0x02,
+        0xC0
+    };
+    assert(hid_descriptor_validate(bidirectional, sizeof(bidirectional), 64) ==
+           HID_DESCRIPTOR_VALID);
+    const uint8_t input_too_large[] = {
+        0xA1,0x01, 0x85,0x01,
+        0x75,0x08, 0x95,0x3f, 0x81,0x02,
+        0x75,0x08, 0x95,0x01, 0x81,0x02,
+        0xC0
+    };
+    assert(hid_descriptor_validate(input_too_large, sizeof(input_too_large), 64) ==
+           HID_DESCRIPTOR_REPORT_TOO_LARGE);
+    const uint8_t untagged_then_tagged[] = {
+        0x75,0x08, 0x95,0x01, 0x81,0x02,
+        0x85,0x01, 0x81,0x02
+    };
+    assert(hid_descriptor_validate(untagged_then_tagged,
+                                   sizeof(untagged_then_tagged), 64) ==
+           HID_DESCRIPTOR_REPORT_ID);
     const uint8_t noinput[] = {0x75,0x08,0x95,0x01,0x91,0x02};
     assert(hid_descriptor_validate(noinput, sizeof(noinput), 128) ==
            HID_DESCRIPTOR_EMPTY);
