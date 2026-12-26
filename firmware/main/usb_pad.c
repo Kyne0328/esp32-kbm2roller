@@ -5,6 +5,7 @@
 #include "gamepad_axis.h"
 #include "input_accumulator.h"
 #include "hid_mouse_report.h"
+#include "hid_transition_queue.h"
 
 #include <string.h>
 
@@ -657,14 +658,9 @@ static bool s_passthrough;
 /* Mouse motion that did not fit into a report yet. Carried over rather than dropped, so a
  * fast flick is not truncated by the one-report-in-flight limit. */
 static int32_t s_pt_dx, s_pt_dy, s_pt_wheel;
-static uint8_t s_pt_buttons;
-static uint8_t s_pt_last_sent_buttons;
-static uint8_t s_pt_mods;
-static uint8_t s_pt_keys[HID_KEYS_MAX];
-static bool s_pt_kbd_dirty;
-static uint16_t s_pt_consumer;
-static uint16_t s_pt_last_sent_consumer;
-static bool s_pt_consumer_dirty;
+static hid_transition_queue_t s_pt_queue;
+static hid_transition_t s_pt_last_sent;
+static bool s_pt_host_mounted;
 
 void usb_pad_request_mode(bool passthrough)
 {
@@ -752,99 +748,101 @@ bool usb_pad_service_mode(void)
     }
 
     s_passthrough = target;
-    memset(s_pt_keys, 0, sizeof(s_pt_keys));
-    s_pt_mods = 0;
-    s_pt_buttons = 0;
-    s_pt_last_sent_buttons = 0;
+    hid_transition_queue_clear(&s_pt_queue);
+    memset(&s_pt_last_sent, 0, sizeof(s_pt_last_sent));
+    s_pt_host_mounted = false;
     s_pt_dx = s_pt_dy = s_pt_wheel = 0;
-    s_pt_kbd_dirty = false;
-    s_pt_consumer = 0;
-    s_pt_last_sent_consumer = 0;
-    s_pt_consumer_dirty = true;
     return s_passthrough;
 }
 
 /* ------------------------------------------------------ passthrough reports */
 
- bool usb_pad_send_passthrough(const hid_input_state_t *state)
+bool usb_pad_send_passthrough(const hid_input_state_t *state)
 {
-    /* Accumulate first, so nothing is lost while the endpoint is busy. */
-    /* The USB host can be busy while physical mouse reports keep arriving.
-     * Saturation is preferable to signed overflow and unintended reversed motion. */
+    if (!state) return false;
+    /* Mouse motion is relative and additive; held keys and buttons are ordered
+     * absolute transitions. Do not merge those two fundamentally different types. */
     s_pt_dx = input_accum_saturating_add(s_pt_dx, state->mouse_dx);
     s_pt_dy = input_accum_saturating_add(s_pt_dy, state->mouse_dy);
     s_pt_wheel = input_accum_saturating_add(s_pt_wheel, state->mouse_wheel);
-    if (state->mouse_buttons != s_pt_buttons) {
-        s_pt_buttons = state->mouse_buttons;
-    }
-    if (state->consumer_usage != s_pt_consumer) {
-        s_pt_consumer = state->consumer_usage;
-        s_pt_consumer_dirty = true;
-    }
-    if (state->modifiers != s_pt_mods ||
-        memcmp(state->keys, s_pt_keys, sizeof(s_pt_keys)) != 0) {
-        s_pt_mods = state->modifiers;
-        memcpy(s_pt_keys, state->keys, sizeof(s_pt_keys));
-        s_pt_kbd_dirty = true;
-    }
 
     if (!tud_mounted()) {
-        /* Relative deltas generated during a USB disconnect must not replay on reconnect.
-         * Absolute held button/key state remains available for the new host session. */
+        /* A new USB host session must not replay actions from the old session. */
         s_pt_dx = s_pt_dy = s_pt_wheel = 0;
-        s_pt_kbd_dirty = true;
-        s_pt_consumer_dirty = true;
-        s_pt_last_sent_buttons = 0;
+        hid_transition_queue_clear(&s_pt_queue);
+        memset(&s_pt_last_sent, 0, sizeof(s_pt_last_sent));
+        s_pt_host_mounted = false;
         return false;
     }
+    if (!s_pt_host_mounted) {
+        hid_transition_queue_clear(&s_pt_queue);
+        memset(&s_pt_last_sent, 0, sizeof(s_pt_last_sent));
+        s_pt_host_mounted = true;
+    }
+    hid_transition_t wanted = hid_transition_from_input(state);
+    hid_transition_queue_push(&s_pt_queue, &wanted);
+
     if (!tud_hid_ready()) {
         s_usb_reports_busy++;
         return false;
     }
 
-    /*
-     * One report may be in flight at a time, so the two classes take turns: the keyboard goes
-     * first because a keypress is an event that must not wait, while mouse motion is
-     * cumulative and loses nothing by being a tick late.
-     */
-    if (s_pt_kbd_dirty) {
-        if (!tud_hid_keyboard_report(PT_REPORT_ID_KBD, s_pt_mods, s_pt_keys)) {
-            s_usb_reports_busy++;
-            return false;
+    hid_transition_t next;
+    while (hid_transition_queue_peek(&s_pt_queue, &next)) {
+        if (next.modifiers != s_pt_last_sent.modifiers ||
+            memcmp(next.keys, s_pt_last_sent.keys, HID_KEYS_MAX) != 0) {
+            if (!tud_hid_keyboard_report(PT_REPORT_ID_KBD, next.modifiers, next.keys)) {
+                s_usb_reports_busy++;
+                return false;
+            }
+            s_pt_last_sent.modifiers = next.modifiers;
+            memcpy(s_pt_last_sent.keys, next.keys, HID_KEYS_MAX);
+            s_usb_reports_queued++;
+            return true;
         }
-        s_usb_reports_queued++;
-        s_pt_kbd_dirty = false;
-        return true;
+        if (next.consumer_usage != s_pt_last_sent.consumer_usage) {
+            const uint8_t payload[2] = {(uint8_t)next.consumer_usage,
+                                        (uint8_t)(next.consumer_usage >> 8)};
+            if (!tud_hid_report(PT_REPORT_ID_CONSUMER, payload, sizeof(payload))) {
+                s_usb_reports_busy++;
+                return false;
+            }
+            s_pt_last_sent.consumer_usage = next.consumer_usage;
+            s_usb_reports_queued++;
+            return true;
+        }
+        if (next.mouse_buttons != s_pt_last_sent.mouse_buttons) {
+            uint8_t payload[6];
+            const hid_mouse_sent_t sent = hid_mouse_encode16(next.mouse_buttons,
+                                                              s_pt_dx, s_pt_dy,
+                                                              s_pt_wheel, payload);
+            if (!tud_hid_report(PT_REPORT_ID_MOUSE, payload, sizeof(payload))) {
+                s_usb_reports_busy++;
+                return false;
+            }
+            s_pt_last_sent.mouse_buttons = next.mouse_buttons;
+            s_pt_dx -= sent.dx;
+            s_pt_dy -= sent.dy;
+            s_pt_wheel -= sent.wheel;
+            s_usb_reports_queued++;
+            return true;
+        }
+        hid_transition_queue_pop(&s_pt_queue, &next);
     }
 
-    if (s_pt_consumer_dirty || s_pt_consumer != s_pt_last_sent_consumer) {
-        uint8_t payload[2] = {(uint8_t)s_pt_consumer,
-                              (uint8_t)(s_pt_consumer >> 8)};
-        if (!tud_hid_report(PT_REPORT_ID_CONSUMER, payload, sizeof(payload))) {
-            s_usb_reports_busy++;
-            return false;
-        }
-        s_usb_reports_queued++;
-        s_pt_last_sent_consumer = s_pt_consumer;
-        s_pt_consumer_dirty = false;
-        return true;
-    }
-
-    if (s_pt_dx || s_pt_dy || s_pt_wheel ||
-        s_pt_buttons != s_pt_last_sent_buttons) {
+    if (s_pt_dx || s_pt_dy || s_pt_wheel) {
         uint8_t payload[6];
-        const hid_mouse_sent_t sent = hid_mouse_encode16(s_pt_buttons, s_pt_dx,
-                                                         s_pt_dy, s_pt_wheel, payload);
+        const hid_mouse_sent_t sent = hid_mouse_encode16(s_pt_last_sent.mouse_buttons,
+                                                         s_pt_dx, s_pt_dy,
+                                                         s_pt_wheel, payload);
         if (!tud_hid_report(PT_REPORT_ID_MOUSE, payload, sizeof(payload))) {
             s_usb_reports_busy++;
             return false;
         }
-        s_usb_reports_queued++;
-        s_pt_last_sent_buttons = s_pt_buttons;
-        /* Subtract only a successfully queued delta; any remainder rides the next tick. */
         s_pt_dx -= sent.dx;
         s_pt_dy -= sent.dy;
         s_pt_wheel -= sent.wheel;
+        s_usb_reports_queued++;
     }
     return true;
 }
@@ -856,6 +854,13 @@ void usb_pad_get_stats(usb_pad_stats_t *out)
     if (!out) return;
     out->queued_reports = s_usb_reports_queued;
     out->busy_reports = s_usb_reports_busy;
+#if CONFIG_APP_USB_PASSTHROUGH
+    out->transition_overflows = s_pt_queue.overflows;
+    out->pending_transitions = s_pt_queue.count;
+#else
+    out->transition_overflows = 0;
+    out->pending_transitions = 0;
+#endif
     out->mounted = tud_mounted();
 #if CONFIG_APP_USB_PASSTHROUGH
     out->passthrough = s_passthrough;

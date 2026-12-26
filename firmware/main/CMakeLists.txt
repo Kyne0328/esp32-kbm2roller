@@ -33,6 +33,9 @@ endif()
 
 if(CONFIG_APP_USB_PAD)
     list(APPEND srcs "usb_pad.c" "xinput_report.c")
+    if(CONFIG_APP_USB_PASSTHROUGH)
+        list(APPEND srcs "hid_transition_queue.c")
+    endif()
     list(APPEND reqs espressif__esp_tinyusb)
 endif()
 
