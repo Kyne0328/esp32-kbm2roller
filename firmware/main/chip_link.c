@@ -4,9 +4,6 @@
 #include "link_motion_backlog.h"
 #include "link_health.h"
 #include "host_diag_wire.h"
-#if CONFIG_APP_LINK_BACKCHANNEL
-#include "link_management.h"
-#endif
 #if CONFIG_APP_LINK_SENDER && CONFIG_APP_USB_HID_HOST
 #include "usb_hid_host.h"
 #endif
@@ -22,6 +19,9 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#if CONFIG_APP_LINK_BACKCHANNEL
+#include "link_management.h"
+#endif
 
 #if CONFIG_APP_LINK_RECEIVER || CONFIG_APP_LINK_SENDER
 #if CONFIG_APP_ENABLE_HID_HOST
