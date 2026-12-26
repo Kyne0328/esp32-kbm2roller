@@ -10,14 +10,16 @@ passthrough.
   sends an HID error/rollover frame (usage 0x01, 0x02, or 0x03).
 - Truncated keyboard and mouse reports are rejected instead of manufacturing a zero key state,
   a mouse-button release, or a partial mouse delta.
-- Unsupported report-mode keyboard formats (such as NKRO bitmaps without a key array) are
-  rejected rather than silently translated into a released keyboard. Full NKRO support remains
-  outstanding.
+- Common contiguous NKRO keyboard bitmaps are decoded into the bridge's existing six-key
+  output. More than six simultaneous keys are refused rather than silently dropped.
+  Unknown vendor-specific descriptors still require additional support.
 - When a USB keyboard or mouse disconnects, the existing per-device state cleanup still
   releases held inputs; link loss also clears input state.
 
 ## Buffered native mouse movement
 
+- Standard native HID mouse X/Y uses signed 16-bit relative deltas, reducing report splitting
+  compared with the previous 8-bit output. Wheel movement remains signed 8-bit.
 - Pending passthrough mouse X/Y/wheel deltas use saturating 32-bit accumulation rather than
   undefined signed overflow under prolonged USB endpoint backpressure.
 - The existing report queue subtracts only the delta accepted for transmission.

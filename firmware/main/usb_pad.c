@@ -4,6 +4,7 @@
 #include "xinput_report.h"
 #include "gamepad_axis.h"
 #include "input_accumulator.h"
+#include "hid_mouse_report.h"
 
 #include <string.h>
 
@@ -582,7 +583,16 @@ bool usb_pad_send(const gamepad_state_t *state)
 
 static const uint8_t s_passthrough_hid_report_desc[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(PT_REPORT_ID_KBD)),
-    TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(PT_REPORT_ID_MOUSE)),
+    /* Generic relative HID mouse with 16-bit X/Y and 8-bit wheel. */
+    0x05,0x01, 0x09,0x02, 0xA1,0x01, 0x85,PT_REPORT_ID_MOUSE,
+    0x09,0x01, 0xA1,0x00,
+    0x05,0x09, 0x19,0x01, 0x29,0x05, 0x15,0x00, 0x25,0x01,
+    0x75,0x01, 0x95,0x05, 0x81,0x02,
+    0x75,0x03, 0x95,0x01, 0x81,0x01,
+    0x05,0x01, 0x09,0x30, 0x09,0x31,
+    0x16,0x00,0x80, 0x26,0xFF,0x7F, 0x75,0x10, 0x95,0x02, 0x81,0x06,
+    0x09,0x38, 0x15,0x81, 0x25,0x7F, 0x75,0x08, 0x95,0x01, 0x81,0x06,
+    0xC0,0xC0,
 };
 
 static const uint8_t *passthrough_report_descriptor(void)
@@ -740,18 +750,7 @@ bool usb_pad_service_mode(void)
 
 /* ------------------------------------------------------ passthrough reports */
 
-static int8_t clamp8(int32_t v)
-{
-    if (v > 127) {
-        return 127;
-    }
-    if (v < -127) {
-        return -127;
-    }
-    return (int8_t)v;
-}
-
-bool usb_pad_send_passthrough(const hid_input_state_t *state)
+ bool usb_pad_send_passthrough(const hid_input_state_t *state)
 {
     /* Accumulate first, so nothing is lost while the endpoint is busy. */
     /* The USB host can be busy while physical mouse reports keep arriving.
@@ -794,17 +793,17 @@ bool usb_pad_send_passthrough(const hid_input_state_t *state)
 
     if (s_pt_dx || s_pt_dy || s_pt_wheel ||
         s_pt_buttons != s_pt_last_sent_buttons) {
-        const int8_t dx = clamp8(s_pt_dx);
-        const int8_t dy = clamp8(s_pt_dy);
-        const int8_t wheel = clamp8(s_pt_wheel);
-        if (!tud_hid_mouse_report(PT_REPORT_ID_MOUSE, s_pt_buttons, dx, dy, wheel, 0)) {
+        uint8_t payload[6];
+        const hid_mouse_sent_t sent = hid_mouse_encode16(s_pt_buttons, s_pt_dx,
+                                                         s_pt_dy, s_pt_wheel, payload);
+        if (!tud_hid_report(PT_REPORT_ID_MOUSE, payload, sizeof(payload))) {
             return false;
         }
         s_pt_last_sent_buttons = s_pt_buttons;
-        /* Subtract only what was actually queued; a clamped remainder rides the next tick. */
-        s_pt_dx -= dx;
-        s_pt_dy -= dy;
-        s_pt_wheel -= wheel;
+        /* Subtract only a successfully queued delta; any remainder rides the next tick. */
+        s_pt_dx -= sent.dx;
+        s_pt_dy -= sent.dy;
+        s_pt_wheel -= sent.wheel;
     }
     return true;
 }
