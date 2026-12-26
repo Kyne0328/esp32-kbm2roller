@@ -55,6 +55,7 @@
 #include "input_right_stick.h"
 #if CONFIG_APP_USB_PAD
 #include "input_trace.h"
+#include "hid_transition_queue.h"
 #endif
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
 #include "movement_actions.h"

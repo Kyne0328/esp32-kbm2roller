@@ -11,6 +11,9 @@
 #include "usb_pad.h"
 #endif
 #include "bridge_profile.h"
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+#include "input_trace.h"
+#endif
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -69,6 +72,12 @@ static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
+static ble_uuid128_t s_trace_control_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x0e, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_trace_record_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x0f, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_transition_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0d, 0x14, 0x64, 0xf3);
@@ -759,6 +768,54 @@ static int transition_diag_access(uint16_t conn_handle, uint16_t attr_handle,
 }
 #endif
 
+
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+/* Trace is opt-in and contains potentially sensitive physical key states.
+ * Both read and write require BLE encryption. The desktop requests records
+ * by a stable sequence number; concurrent cursor writes are serialized by
+ * the desktop command's connection mutex. */
+static uint32_t s_trace_cursor;
+static int trace_control_access(uint16_t conn_handle, uint16_t attr_handle,
+                                struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t status[16];
+        input_trace_get_status(status);
+        return append_flat(ctxt->om, status, sizeof(status));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t cmd[5];
+        const int rc = copy_write(ctxt, cmd, sizeof(cmd));
+        if (rc) return rc;
+        const uint32_t value = (uint32_t)cmd[1] | ((uint32_t)cmd[2] << 8) |
+                               ((uint32_t)cmd[3] << 16) | ((uint32_t)cmd[4] << 24);
+        if (cmd[0] == 4) {
+            s_trace_cursor = value;
+            return 0;
+        }
+        if (value != 0) return BLE_ATT_ERR_UNLIKELY;
+        switch (cmd[0]) {
+        case 1: input_trace_set_enabled(true); return 0;
+        case 2: input_trace_set_enabled(false); return 0;
+        case 3: input_trace_clear(); s_trace_cursor = 0; return 0;
+        default: return BLE_ATT_ERR_UNLIKELY;
+        }
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+static int trace_record_access(uint16_t conn_handle, uint16_t attr_handle,
+                               struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
+    uint8_t data[INPUT_TRACE_PACKET_LEN];
+    if (!input_trace_get_event(s_trace_cursor, data))
+        return BLE_ATT_ERR_INVALID_OFFSET;
+    return append_flat(ctxt->om, data, sizeof(data));
+}
+#endif
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -820,6 +877,17 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .uuid = &s_transition_diag_uuid.u,
                 .access_cb = transition_diag_access,
                 .flags = BLE_GATT_CHR_F_READ,
+            },
+            {
+                .uuid = &s_trace_control_uuid.u,
+                .access_cb = trace_control_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC |
+                         BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_trace_record_uuid.u,
+                .access_cb = trace_record_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
             },
 #endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
