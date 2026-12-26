@@ -106,7 +106,9 @@ link_proxy_result_t link_proxy_rx_feed(link_proxy_rx_t *rx, uint8_t type,
     if (!rx || !p || !ack) return LINK_PROXY_INVALID;
     if (type == LINK_PROXY_TYPE_BEGIN) {
         if (len != 8 || p[0] != LINK_PROXY_VERSION ||
-            (p[2] != LINK_PROXY_KIND_DESCRIPTOR && p[2] != LINK_PROXY_KIND_DETACH))
+            (p[2] != LINK_PROXY_KIND_DESCRIPTOR &&
+              p[2] != LINK_PROXY_KIND_DETACH &&
+              p[2] != LINK_PROXY_KIND_IDENTITY))
             return LINK_PROXY_INVALID;
         const uint16_t length = (uint16_t)p[4] | ((uint16_t)p[5] << 8);
         if (!length || length > LINK_PROXY_CAPACITY) return LINK_PROXY_INVALID;
