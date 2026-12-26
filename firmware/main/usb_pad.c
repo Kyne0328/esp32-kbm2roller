@@ -541,6 +541,7 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t type,
                                uint8_t *buffer, uint16_t reqlen)
 {
+    (void)instance;
 #if CONFIG_APP_USB_PROXY
     if (s_descriptor_passthrough && usb_pad_proxy_active()) {
         if (type == HID_REPORT_TYPE_INPUT)

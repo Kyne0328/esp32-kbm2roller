@@ -360,6 +360,9 @@ static void mapper_task(void *arg)
         hid_input_state_t diag_output_state = {0};
         const bool diag_output = diagnostic_timeline_process(
             &in, now, native_mode && usb_pad_is_ready()
+#if CONFIG_APP_USB_PROXY
+                  && !usb_pad_proxy_active()
+#endif
 #if CONFIG_APP_LINK_RECEIVER
                   && chip_link_peer_alive()
 #endif
