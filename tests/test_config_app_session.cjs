@@ -146,10 +146,11 @@ async function main() {
     querySelectorAll: selector => selector === ".profile-tab" ? tabs : [],
     addEventListener() {}
   };
+  let confirmations = 0;
   const window = {
     __TAURI__: { core: {invoke}, event: {listen: async () => () => {}} },
     location: {origin: "tauri://localhost"},
-    confirm: () => true,
+    confirm: () => { confirmations++; return true; },
     addEventListener() {}
   };
   const context = {
@@ -180,6 +181,7 @@ async function main() {
   await fireDebounce();
   await settle();
   assert.equal(connected, "B");
+  assert.equal(confirmations, 1, "pending changes must trigger a switch warning");
   assert.equal($("mouse-scale").value, 88, "B's settings, not A's, must be displayed");
   assert(!commands.some(x => x.device === "B" && x.command.startsWith("write_")),
     "first read of B must be strictly read-only");
