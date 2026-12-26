@@ -6,6 +6,7 @@
 #include "input_accumulator.h"
 #include "hid_mouse_report.h"
 #include "hid_transition_queue.h"
+#include "input_trace.h"
 
 #include <string.h>
 
@@ -795,6 +796,13 @@ bool usb_pad_send_passthrough(const hid_input_state_t *state)
                 s_usb_reports_busy++;
                 return false;
             }
+            const uint8_t trace_kbd[8] = {
+                next.modifiers, 0,
+                next.keys[0], next.keys[1], next.keys[2],
+                next.keys[3], next.keys[4], next.keys[5]
+            };
+            input_trace_record_input(INPUT_TRACE_STAGE_QUEUED, trace_kbd, 8,
+                                     INPUT_TRACE_KIND_KEYBOARD);
             s_pt_last_sent.modifiers = next.modifiers;
             memcpy(s_pt_last_sent.keys, next.keys, HID_KEYS_MAX);
             s_usb_reports_queued++;
@@ -807,6 +815,8 @@ bool usb_pad_send_passthrough(const hid_input_state_t *state)
                 s_usb_reports_busy++;
                 return false;
             }
+            input_trace_record_input(INPUT_TRACE_STAGE_QUEUED, payload, sizeof(payload),
+                                     INPUT_TRACE_KIND_CONSUMER);
             s_pt_last_sent.consumer_usage = next.consumer_usage;
             s_usb_reports_queued++;
             return true;
@@ -820,6 +830,8 @@ bool usb_pad_send_passthrough(const hid_input_state_t *state)
                 s_usb_reports_busy++;
                 return false;
             }
+            input_trace_record_input(INPUT_TRACE_STAGE_QUEUED, payload, sizeof(payload),
+                                     INPUT_TRACE_KIND_MOUSE);
             s_pt_last_sent.mouse_buttons = next.mouse_buttons;
             s_pt_dx -= sent.dx;
             s_pt_dy -= sent.dy;
@@ -839,6 +851,8 @@ bool usb_pad_send_passthrough(const hid_input_state_t *state)
             s_usb_reports_busy++;
             return false;
         }
+        input_trace_record_input(INPUT_TRACE_STAGE_QUEUED, payload, sizeof(payload),
+                                 INPUT_TRACE_KIND_MOUSE);
         s_pt_dx -= sent.dx;
         s_pt_dy -= sent.dy;
         s_pt_wheel -= sent.wheel;

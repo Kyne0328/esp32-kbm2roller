@@ -53,6 +53,9 @@
 #include "input_spring.h"
 #include "input_variation.h"
 #include "input_right_stick.h"
+#if CONFIG_APP_USB_PAD
+#include "input_trace.h"
+#endif
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
 #include "movement_actions.h"
 #endif
@@ -396,7 +399,28 @@ static void mapper_task(void *arg)
              * received by UART while the mapper was asleep. */
             hid_input_state_t edge;
             unsigned edges = 0;
+            hid_transition_t last_captured = {0};
+            bool have_last_captured = false;
             while (edges < 8 && input_state_take_transition(&edge)) {
+                hid_transition_t observed = hid_transition_from_input(&edge);
+                if (!have_last_captured ||
+                    !hid_transition_equal(&last_captured, &observed)) {
+                    uint8_t keyboard[8] = {observed.modifiers, 0,
+                        observed.keys[0], observed.keys[1], observed.keys[2],
+                        observed.keys[3], observed.keys[4], observed.keys[5]};
+                    input_trace_record_input(INPUT_TRACE_STAGE_RECEIVED, keyboard, 8,
+                                             INPUT_TRACE_KIND_KEYBOARD);
+                    const uint8_t consumer[2] = {
+                        (uint8_t)observed.consumer_usage,
+                        (uint8_t)(observed.consumer_usage >> 8)};
+                    input_trace_record_input(INPUT_TRACE_STAGE_RECEIVED, consumer, 2,
+                                             INPUT_TRACE_KIND_CONSUMER);
+                    const uint8_t mouse_buttons[6] = {observed.mouse_buttons, 0,0,0,0,0};
+                    input_trace_record_input(INPUT_TRACE_STAGE_RECEIVED, mouse_buttons, 6,
+                                             INPUT_TRACE_KIND_MOUSE);
+                    last_captured = observed;
+                    have_last_captured = true;
+                }
                 if (edges == 0) {
                     edge.mouse_dx = in.mouse_dx;
                     edge.mouse_dy = in.mouse_dy;

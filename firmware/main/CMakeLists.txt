@@ -32,7 +32,7 @@ if(NOT CONFIG_APP_ENABLE_HID_HOST)
 endif()
 
 if(CONFIG_APP_USB_PAD)
-    list(APPEND srcs "usb_pad.c" "xinput_report.c")
+    list(APPEND srcs "usb_pad.c" "xinput_report.c" "input_trace.c" "input_trace_esp.c")
     # The shared input_state component already includes the native transition FIFO.
     list(APPEND reqs espressif__esp_tinyusb)
 endif()
