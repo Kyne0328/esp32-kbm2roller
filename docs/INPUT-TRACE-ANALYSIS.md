@@ -24,3 +24,9 @@ and PC-side USB output observation are **not yet integrated**. Recorded traces
 must supply these boundaries. A trace without synchronized timestamps cannot
 prove real transport latency. The on-device queues have bounded capacity and
 may intentionally drop intermediate states during overflow to avoid stuck keys.
+
+## Capturing directly from s3pad over BLE
+
+The pad firmware now implements an opt-in 256-event ring buffer with two encrypted BLE characteristics: `f364140e-00b0-4240-ba50-05ca45bf8abc` (status/control) and `f364140f-00b0-4240-ba50-05ca45bf8abc` (records). The Windows app's Diagnostics page can start/stop, clear, and export JSONL. Each event uses the pad's `esp_timer_get_time()` lower 32 bits to timestamp **input received at the pad** and **reports accepted into TinyUSB's queue**. The exporter unwraps the 32-bit timestamp at rollover.
+
+**Limitations:** The input stage is measured after UART reception, not at the input-host USB controller. The output stage is TinyUSB queue acceptance, not verified transmission at the Windows USB bus. Therefore these captures measure internal pad behavior, not true host-to-PC latency. USB delivery and physical source timestamps require further instrumentation. Captures can contain actual keystrokes: recording is disabled on boot and capture read/write requires BLE encryption. The retained ring overwrites older events when full.

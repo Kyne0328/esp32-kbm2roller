@@ -42,6 +42,7 @@
     selectedProfile: 1,
     telemetry: null,
     diagnosticsPending: false,
+    traceStatus: null,
     hydrating: false,
     unsaved: false,
     liveWriteTimer: null,
@@ -460,6 +461,10 @@
     renderActionBindings();
     renderActionTiming();
     renderProfileBackup();
+    if (!state.connected) {
+      state.traceStatus = null;
+      renderTraceStatus();
+    }
 
     if (!state.connected) {
       $("live-state").textContent = state.connecting ? "Connecting…" : "Not connected";
@@ -963,6 +968,120 @@
     updateCurveLiveDot();
   }
 
+
+  function renderTraceStatus() {
+    const status = state.traceStatus;
+    const compatible = Boolean(state.connected && status);
+    $("trace-start").disabled = !compatible || status.enabled;
+    $("trace-stop").disabled = !compatible || !status.enabled;
+    $("trace-export").disabled = !compatible || status.enabled || status.next === status.oldest;
+    $("trace-clear").disabled = !compatible;
+    $("trace-status").textContent = !state.connected
+      ? "Connect to a compatible bridge to enable tracing."
+      : !status
+        ? "This firmware does not expose input trace capture. Update s3pad firmware."
+        : (status.enabled ? "Recording" : "Stopped") + " · " +
+          (status.next - status.oldest) + " / " + status.capacity +
+          " records · " + status.overwritten + " overwritten";
+  }
+
+  async function refreshTraceStatus() {
+    if (!state.connected) { state.traceStatus = null; renderTraceStatus(); return; }
+    try {
+      state.traceStatus = await invoke("get_trace_status");
+    } catch (error) {
+      state.traceStatus = null;
+      showToast("Cannot read device trace status: " + errorMessage(error), true);
+    }
+    renderTraceStatus();
+  }
+
+  function decodeTraceSnapshot(snapshot) {
+    let epoch = 0, previous = 0;
+    const rows = [];
+    for (const event of snapshot.records) {
+      if (rows.length && event.timestamp_us < previous) epoch += 2 ** 32;
+      previous = event.timestamp_us;
+      const bytes = event.payload;
+      const stage = event.stage === 1 ? "physical" : "emitted";
+      const row = { timestamp_us: epoch + event.timestamp_us, stage };
+      if (event.kind === 1) {
+        row.kind = "keyboard";
+        row.modifiers = bytes[0] || 0;
+        row.keys = bytes.slice(2, 8).filter(v => v !== 0);
+      } else if (event.kind === 3) {
+        row.kind = "consumer";
+        row.usage = ((bytes[1] || 0) << 8) | (bytes[0] || 0);
+      } else if (event.kind === 2) {
+        row.kind = "mouse";
+        row.buttons = bytes[0] || 0;
+        if (event.stage === 1 && bytes.length === 11) {
+          const signed32 = n => ((bytes[n] || 0) |
+              ((bytes[n + 1] || 0) << 8) |
+              ((bytes[n + 2] || 0) << 16) |
+              ((bytes[n + 3] || 0) << 24));
+          row.dx = signed32(1);
+          row.dy = signed32(5);
+          row.wheel = ((bytes[10] << 8) | bytes[9]) << 16 >> 16;
+        } else {
+          const signed16 = n => (((bytes[n + 1] || 0) << 8) | (bytes[n] || 0)) << 16 >> 16;
+          row.dx = signed16(1);
+          row.dy = signed16(3);
+          row.wheel = (bytes[5] || 0) << 24 >> 24;
+        }
+      } else continue;
+      rows.push(JSON.stringify(row));
+    }
+    return rows.join("\n") + (rows.length ? "\n" : "");
+  }
+
+  function wireTrace() {
+    $("trace-start").addEventListener("click", async () => {
+      if (!state.traceStatus) return;
+      try {
+        state.traceStatus = await invoke("set_trace_enabled", { enabled: true });
+        renderTraceStatus();
+        showToast("Native input recording started.");
+      } catch (error) { showToast(errorMessage(error), true); }
+    });
+    $("trace-stop").addEventListener("click", async () => {
+      if (!state.traceStatus) return;
+      try {
+        state.traceStatus = await invoke("set_trace_enabled", { enabled: false });
+        renderTraceStatus();
+        showToast("Input trace stopped. You can export the snapshot.");
+      } catch (error) { showToast(errorMessage(error), true); }
+    });
+    $("trace-clear").addEventListener("click", async () => {
+      if (!state.traceStatus) return;
+      try {
+        state.traceStatus = await invoke("clear_trace");
+        renderTraceStatus();
+        showToast("Device trace cleared.");
+      } catch (error) { showToast(errorMessage(error), true); }
+    });
+    $("trace-export").addEventListener("click", async () => {
+      if (!state.traceStatus || state.traceStatus.enabled) return;
+      $("trace-export").disabled = true;
+      try {
+        const snapshot = await invoke("read_trace_snapshot");
+        const ndjson = decodeTraceSnapshot(snapshot);
+        const url = URL.createObjectURL(new Blob([ndjson], { type: "application/x-ndjson" }));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "esp32-kk-native-trace.jsonl";
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        state.traceStatus = snapshot.status;
+        showToast("Captured trace exported. It may contain pressed keys.");
+      } catch (error) { showToast(errorMessage(error), true); }
+      renderTraceStatus();
+    });
+    renderTraceStatus();
+  }
+
   async function refreshTransportDiagnostics() {
     if (!state.connected || state.diagnosticsPending ||
         !$("view-diagnostics").classList.contains("is-visible")) return;
@@ -1267,6 +1386,7 @@
     wireActionBindings();
     wireActionTiming();
     wireProfileBackup();
+    wireTrace();
     updateCurve();
 
     qsa(".nav-item").forEach((button) => {
@@ -1274,7 +1394,10 @@
         qsa(".nav-item").forEach((item) => item.classList.toggle("is-active", item === button));
         qsa(".view").forEach((view) => view.classList.remove("is-visible"));
         $(`view-${button.dataset.view}`).classList.add("is-visible");
-        if (button.dataset.view === "diagnostics") refreshTransportDiagnostics();
+        if (button.dataset.view === "diagnostics") {
+          refreshTransportDiagnostics();
+          void refreshTraceStatus();
+        }
         if (button.dataset.view !== "actions") {
           state.captureAction = null;
           renderActionBindings();

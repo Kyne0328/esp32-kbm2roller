@@ -527,6 +527,23 @@
           </dl>
         </article>
 
+        <article class="panel trace-panel" aria-labelledby="trace-title">
+          <div class="panel-heading">
+            <div>
+              <span class="panel-kicker">Native HID · On-device recorder</span>
+              <h3 id="trace-title">Input trace capture</h3>
+              <p>Opt-in capture of input states received on the pad and USB reports queued for Windows, both timestamped on the pad ESP32. These traces can contain sensitive typed keys.</p>
+            </div>
+          </div>
+          <p id="trace-status" role="status">Connect to a compatible device to check trace support.</p>
+          <div class="backup-actions">
+            <button id="trace-start" class="button button-primary" type="button" disabled>Start recording</button>
+            <button id="trace-stop" class="button button-secondary" type="button" disabled>Stop recording</button>
+            <button id="trace-export" class="button button-secondary" type="button" disabled>Export JSONL</button>
+            <button id="trace-clear" class="button button-secondary" type="button" disabled>Clear capture</button>
+          </div>
+          <p class="field-hint">Captures the latest 256 records, overwriting old entries and counting losses. Stop before exporting. Captured USB reports are queued, not confirmed bus-delivered; physical USB analyzer verification is a separate step.</p>
+        </article>
         <article class="panel protocol-panel" aria-labelledby="transport-health-title">
           <div>
             <span class="panel-kicker">Physical input and USB output</span>
