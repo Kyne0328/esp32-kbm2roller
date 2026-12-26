@@ -12,7 +12,7 @@ extern "C" {
 #define BRIDGE_PROFILE_COUNT 3
 #define BRIDGE_BINDING_COUNT 14
 #define BRIDGE_PROFILE_VERSION 8
-#define BRIDGE_ACTION_COUNT 5
+#define BRIDGE_ACTION_COUNT 13
 
 /* Per-profile native-mode action controls, stored separately from profile v8. */
 typedef struct {
@@ -32,6 +32,18 @@ typedef struct {
     uint16_t super_hold_ms;
     uint16_t mantle_jump_gap_ms;
 } bridge_action_timing_t;
+
+/* Expanded action timing is stored separately to preserve the original timing schema. */
+typedef struct {
+    uint16_t bridge_step_ms;
+    uint16_t yuki_step_ms;
+    uint16_t raf_step_ms;
+    uint16_t loot_cadence_ms;
+    uint16_t inspect_cadence_ms;
+    uint16_t finisher_hold_ms;
+    uint16_t armour_step_ms;
+    uint16_t utility_press_ms;
+} bridge_action_extra_timing_t;
 
 typedef enum {
     BRIDGE_BIND_KEY = 1,
@@ -128,6 +140,9 @@ esp_err_t bridge_action_bindings_set(uint8_t index, const bridge_action_bindings
 esp_err_t bridge_action_timing_get(uint8_t index, bridge_action_timing_t *out);
 esp_err_t bridge_action_timing_get_active(bridge_action_timing_t *out);
 esp_err_t bridge_action_timing_set(uint8_t index, const bridge_action_timing_t *timing);
+esp_err_t bridge_action_extra_timing_get(uint8_t index, bridge_action_extra_timing_t *out);
+esp_err_t bridge_action_extra_timing_get_active(bridge_action_extra_timing_t *out);
+esp_err_t bridge_action_extra_timing_set(uint8_t index, const bridge_action_extra_timing_t *timing);
 
 #ifdef __cplusplus
 }

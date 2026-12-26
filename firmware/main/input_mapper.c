@@ -397,21 +397,31 @@ static void mapper_task(void *arg)
                 if (bridge_action_bindings_get_active(&map) == ESP_OK)
                     movement_actions_set_bindings(&actions, map.enabled != 0,
                                                  map.bindings);
+                movement_actions_config_t config = actions.config;
                 bridge_action_timing_t timing;
-                if (bridge_action_timing_get_active(&timing) == ESP_OK &&
-                    memcmp(&timing, &actions.config, sizeof(timing)) != 0) {
-                    movement_actions_config_t config = {
-                        .tap_pulse_ms = timing.tap_pulse_ms,
-                        .tap_duration_ms = timing.tap_duration_ms,
-                        .neo_step_ms = timing.neo_step_ms,
-                        .bunny_period_ms = timing.bunny_period_ms,
-                        .bunny_down_ms = timing.bunny_down_ms,
-                        .super_stagger_ms = timing.super_stagger_ms,
-                        .super_hold_ms = timing.super_hold_ms,
-                        .mantle_jump_gap_ms = timing.mantle_jump_gap_ms
-                    };
-                    movement_actions_set_config(&actions, &config);
+                if (bridge_action_timing_get_active(&timing) == ESP_OK) {
+                    config.tap_pulse_ms = timing.tap_pulse_ms;
+                    config.tap_duration_ms = timing.tap_duration_ms;
+                    config.neo_step_ms = timing.neo_step_ms;
+                    config.bunny_period_ms = timing.bunny_period_ms;
+                    config.bunny_down_ms = timing.bunny_down_ms;
+                    config.super_stagger_ms = timing.super_stagger_ms;
+                    config.super_hold_ms = timing.super_hold_ms;
+                    config.mantle_jump_gap_ms = timing.mantle_jump_gap_ms;
                 }
+                bridge_action_extra_timing_t ext;
+                if (bridge_action_extra_timing_get_active(&ext) == ESP_OK) {
+                    config.bridge_step_ms = ext.bridge_step_ms;
+                    config.yuki_step_ms = ext.yuki_step_ms;
+                    config.raf_step_ms = ext.raf_step_ms;
+                    config.loot_cadence_ms = ext.loot_cadence_ms;
+                    config.inspect_cadence_ms = ext.inspect_cadence_ms;
+                    config.finisher_hold_ms = ext.finisher_hold_ms;
+                    config.armour_step_ms = ext.armour_step_ms;
+                    config.utility_press_ms = ext.utility_press_ms;
+                }
+                if (memcmp(&config, &actions.config, sizeof(config)) != 0)
+                    movement_actions_set_config(&actions, &config);
             } else movement_actions_reset(&actions);
 #endif
             if (diag_output) {

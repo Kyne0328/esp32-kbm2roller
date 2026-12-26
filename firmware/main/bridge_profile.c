@@ -26,7 +26,9 @@
 static const char *TAG = "profile";
 static const char *NVS_NS = "bridge_cfg";
 static const char *NVS_PROFILES = "profiles_v8";
-static const char *NVS_ACTIONS = "action_keys_1";
+static const char *NVS_ACTIONS = "action_keys_2";
+static const char *NVS_ACTIONS_V1 = "action_keys_1";
+static const char *NVS_ACTION_EXTRA_TIMING = "action_extra_timing_1";
 static const char *NVS_ACTION_TIMING = "action_timing_1";
 static const char *NVS_NATIVE_SCALE = "native_axes_1";
 static const char *NVS_PROFILES_V7 = "profiles_v7";
@@ -140,6 +142,16 @@ typedef struct {
     bridge_action_bindings_t profiles[BRIDGE_PROFILE_COUNT];
 } action_store_t;
 static action_store_t s_actions;
+/* Exact older 5-action NVS record, retained for lossless user-binding migration. */
+typedef struct {
+    uint8_t version;
+    struct { uint8_t enabled; uint8_t bindings[5]; } profiles[BRIDGE_PROFILE_COUNT];
+} action_store_v1_t;
+typedef struct {
+    uint8_t version;
+    bridge_action_extra_timing_t profiles[BRIDGE_PROFILE_COUNT];
+} action_extra_timing_store_t;
+static action_extra_timing_store_t s_extra_timings;
 typedef struct {
     uint8_t version;
     bridge_action_timing_t profiles[BRIDGE_PROFILE_COUNT];
@@ -210,7 +222,9 @@ static bridge_action_bindings_t action_defaults(void)
 {
     return (bridge_action_bindings_t){
         .enabled = 1,
-        .bindings = {0x3F, 0x40, 0x41, 0x42, 0x43} /* F6-F10 */
+        .bindings = {0x81, 0x80, 0x1D, 0x06, 0x1B, 0x14, 0x17, 0x19, 0x05, 0x08, 0x11, 0x09, 0x0A}
+        /* Tap=Mouse5, Neo=Mouse4, Bunny=Z, Super=C, Mantle=X,
+         * AD=Q, WS=T, Yuki=V, RAF=B, Loot=E, Inspect=N, Finisher=F, Armour=G */
     };
 }
 static bool action_binding_valid(uint8_t key)
@@ -234,7 +248,7 @@ static bool action_map_valid(const bridge_action_bindings_t *map)
 }
 static bool action_store_valid(const action_store_t *store)
 {
-    if (!store || store->version != 1) return false;
+    if (!store || store->version != 2) return false;
     for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
         if (!action_map_valid(&store->profiles[i])) return false;
     return true;
@@ -265,6 +279,61 @@ esp_err_t bridge_action_bindings_set(uint8_t index, const bridge_action_bindings
     return ESP_OK;
 }
 
+
+static bridge_action_extra_timing_t action_extra_defaults(void)
+{
+    return (bridge_action_extra_timing_t){
+        .bridge_step_ms = 35, .yuki_step_ms = 40, .raf_step_ms = 45,
+        .loot_cadence_ms = 100, .inspect_cadence_ms = 100,
+        .finisher_hold_ms = 500, .armour_step_ms = 70,
+        .utility_press_ms = 20
+    };
+}
+static bool action_extra_valid(const bridge_action_extra_timing_t *t)
+{
+    return t && t->bridge_step_ms >= 5 && t->bridge_step_ms <= 250 &&
+           t->yuki_step_ms >= 5 && t->yuki_step_ms <= 250 &&
+           t->raf_step_ms >= 5 && t->raf_step_ms <= 250 &&
+           t->loot_cadence_ms >= 30 && t->loot_cadence_ms <= 500 &&
+           t->inspect_cadence_ms >= 30 && t->inspect_cadence_ms <= 500 &&
+           t->finisher_hold_ms >= 100 && t->finisher_hold_ms <= 1500 &&
+           t->armour_step_ms >= 20 && t->armour_step_ms <= 400 &&
+           t->utility_press_ms >= 2 && t->utility_press_ms <= 90 &&
+           t->utility_press_ms < t->loot_cadence_ms &&
+           t->utility_press_ms < t->inspect_cadence_ms;
+}
+static bool action_extra_store_valid(const action_extra_timing_store_t *s)
+{
+    if (!s || s->version != 1) return false;
+    for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+        if (!action_extra_valid(&s->profiles[i])) return false;
+    return true;
+}
+esp_err_t bridge_action_extra_timing_get(uint8_t index, bridge_action_extra_timing_t *out)
+{
+    if (!out || index >= BRIDGE_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_extra_timings.profiles[index];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_extra_timing_get_active(bridge_action_extra_timing_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_extra_timings.profiles[s_active];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_extra_timing_set(uint8_t index, const bridge_action_extra_timing_t *t)
+{
+    if (index >= BRIDGE_PROFILE_COUNT || !action_extra_valid(t))
+        return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    s_extra_timings.profiles[index] = *t;
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
 
 static bridge_action_timing_t action_timing_defaults(void)
 {
@@ -441,13 +510,15 @@ static void load_defaults(void)
 
     taskENTER_CRITICAL(&s_mux);
     s_store = defaults;
-    s_actions.version = 1;
+    s_actions.version = 2;
     s_action_timings.version = 1;
+    s_extra_timings.version = 1;
     s_native_scales.version = 1;
     for (uint8_t i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
         s_native_scales.profiles[i] = (bridge_native_scale_t){100, 100};
         s_actions.profiles[i] = action_defaults();
         s_action_timings.profiles[i] = action_timing_defaults();
+        s_extra_timings.profiles[i] = action_extra_defaults();
     }
     s_active = 1;
     taskEXIT_CRITICAL(&s_mux);
@@ -593,6 +664,7 @@ esp_err_t bridge_profiles_save(void)
     profile_store_t snapshot;
     action_store_t action_snapshot;
     action_timing_store_t timing_snapshot;
+    action_extra_timing_store_t extra_snapshot;
     native_scale_store_t native_snapshot;
     uint8_t active;
 #if CONFIG_APP_USB_PROXY
@@ -603,6 +675,7 @@ esp_err_t bridge_profiles_save(void)
     snapshot = s_store;
     action_snapshot = s_actions;
     timing_snapshot = s_action_timings;
+    extra_snapshot = s_extra_timings;
     native_snapshot = s_native_scales;
     active = s_active;
 #if CONFIG_APP_USB_PROXY
@@ -619,6 +692,8 @@ esp_err_t bridge_profiles_save(void)
     err = nvs_set_blob(h, NVS_PROFILES, &snapshot, sizeof(snapshot));
     if (err == ESP_OK) {
         err = nvs_set_blob(h, NVS_ACTIONS, &action_snapshot, sizeof(action_snapshot));
+        if (err == ESP_OK) err = nvs_set_blob(h, NVS_ACTION_EXTRA_TIMING,
+                                              &extra_snapshot, sizeof(extra_snapshot));
     }
     if (err == ESP_OK) {
         err = nvs_set_blob(h, NVS_ACTION_TIMING, &timing_snapshot,
@@ -660,6 +735,38 @@ esp_err_t bridge_profiles_init(void)
         action_size == sizeof(saved_actions) && action_store_valid(&saved_actions)) {
         taskENTER_CRITICAL(&s_mux);
         s_actions = saved_actions;
+        taskEXIT_CRITICAL(&s_mux);
+    } else {
+        action_store_v1_t old_actions;
+        size_t old_size = sizeof(old_actions);
+        if (nvs_get_blob(h, NVS_ACTIONS_V1, &old_actions, &old_size) == ESP_OK &&
+            old_size == sizeof(old_actions) && old_actions.version == 1) {
+            /* Preserve customized first-five bindings. Replace *unchanged*
+             * legacy F6-F10 defaults with accessible bindings on upgrade. */
+            const uint8_t legacy_defaults[5] = {0x3F,0x40,0x41,0x42,0x43};
+            for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
+                bridge_action_bindings_t upgraded = action_defaults();
+                if (memcmp(old_actions.profiles[i].bindings,
+                           legacy_defaults, sizeof(legacy_defaults)) != 0) {
+                    upgraded.enabled = old_actions.profiles[i].enabled;
+                    memcpy(upgraded.bindings, old_actions.profiles[i].bindings,
+                           sizeof(legacy_defaults));
+                    for (unsigned j = 5; j < BRIDGE_ACTION_COUNT; ++j)
+                        for (unsigned k = 0; k < j; ++k)
+                            if (upgraded.bindings[j] &&
+                                upgraded.bindings[j] == upgraded.bindings[k])
+                                upgraded.bindings[j] = 0;
+                } else upgraded.enabled = old_actions.profiles[i].enabled;
+                if (action_map_valid(&upgraded)) s_actions.profiles[i] = upgraded;
+            }
+        }
+    }
+    action_extra_timing_store_t extra_saved;
+    size_t extra_size = sizeof(extra_saved);
+    if (nvs_get_blob(h, NVS_ACTION_EXTRA_TIMING, &extra_saved, &extra_size) == ESP_OK &&
+        extra_size == sizeof(extra_saved) && action_extra_store_valid(&extra_saved)) {
+        taskENTER_CRITICAL(&s_mux);
+        s_extra_timings = extra_saved;
         taskEXIT_CRITICAL(&s_mux);
     }
 
@@ -917,6 +1024,7 @@ esp_err_t bridge_profile_reset(uint8_t index)
     s_store.profiles[index] = profile;
     s_actions.profiles[index] = action_defaults();
     s_action_timings.profiles[index] = action_timing_defaults();
+    s_extra_timings.profiles[index] = action_extra_defaults();
     s_native_scales.profiles[index] = (bridge_native_scale_t){100, 100};
     taskEXIT_CRITICAL(&s_mux);
     return ESP_OK;
