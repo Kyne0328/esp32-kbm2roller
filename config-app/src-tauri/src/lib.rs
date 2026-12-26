@@ -29,6 +29,7 @@ const RADIAL_UUID: Uuid = Uuid::from_u128(0xf3641408_00b0_4240_ba50_05ca45bf8abc
 const DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf3641409_00b0_4240_ba50_05ca45bf8abc);
 const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_BINDINGS_UUID: Uuid = Uuid::from_u128(0xf364140b_00b0_4240_ba50_05ca45bf8abc);
+const ACTION_TIMING_UUID: Uuid = Uuid::from_u128(0xf364140c_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -48,6 +49,7 @@ struct BleConnection {
     diagnostics: Option<Characteristic>,
     host_diagnostics: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
+    action_timing: Option<Characteristic>,
     control: Characteristic,
     telemetry: Characteristic,
 }
@@ -168,6 +170,73 @@ fn decode_action_bindings(data: &[u8]) -> Result<ActionBindings, String> {
     };
     encode_action_bindings(&actions)?;
     Ok(actions)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ActionTiming {
+    index: u8,
+    tap_pulse_ms: u16,
+    tap_duration_ms: u16,
+    neo_step_ms: u16,
+    bunny_period_ms: u16,
+    bunny_down_ms: u16,
+    super_stagger_ms: u16,
+    super_hold_ms: u16,
+    mantle_jump_gap_ms: u16,
+}
+
+fn encode_action_timing(t: &ActionTiming) -> Result<[u8; 18], String> {
+    if t.index >= 3
+        || !(2..=100).contains(&t.tap_pulse_ms)
+        || !(50..=500).contains(&t.tap_duration_ms)
+        || !(5..=250).contains(&t.neo_step_ms)
+        || !(40..=500).contains(&t.bunny_period_ms)
+        || !(2..=30).contains(&t.bunny_down_ms)
+        || t.bunny_down_ms >= t.bunny_period_ms
+        || !(1..=25).contains(&t.super_stagger_ms)
+        || !(30..=120).contains(&t.super_hold_ms)
+        || t.super_stagger_ms >= t.super_hold_ms
+        || !(2..=150).contains(&t.mantle_jump_gap_ms)
+    {
+        return Err("movement-action timing is out of range".to_string());
+    }
+    let mut packet = [0u8; 18];
+    packet[0] = 1;
+    packet[1] = t.index;
+    let values = [
+        t.tap_pulse_ms,
+        t.tap_duration_ms,
+        t.neo_step_ms,
+        t.bunny_period_ms,
+        t.bunny_down_ms,
+        t.super_stagger_ms,
+        t.super_hold_ms,
+        t.mantle_jump_gap_ms,
+    ];
+    for (i, value) in values.iter().enumerate() {
+        packet[2 + i * 2..4 + i * 2].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(packet)
+}
+
+fn decode_action_timing(packet: &[u8]) -> Result<ActionTiming, String> {
+    if packet.len() != 18 || packet[0] != 1 {
+        return Err("unsupported movement-action timing packet".to_string());
+    }
+    let value = |i: usize| u16::from_le_bytes([packet[2 + 2 * i], packet[3 + 2 * i]]);
+    let t = ActionTiming {
+        index: packet[1],
+        tap_pulse_ms: value(0),
+        tap_duration_ms: value(1),
+        neo_step_ms: value(2),
+        bunny_period_ms: value(3),
+        bunny_down_ms: value(4),
+        super_stagger_ms: value(5),
+        super_hold_ms: value(6),
+        mantle_jump_gap_ms: value(7),
+    };
+    encode_action_timing(&t)?;
+    Ok(t)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -680,6 +749,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == ACTION_BINDINGS_UUID),
+        action_timing: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == ACTION_TIMING_UUID),
         control: find_characteristic(&peripheral, CONTROL_UUID, "control")?,
         telemetry: find_characteristic(&peripheral, TELEMETRY_UUID, "telemetry")?,
         peripheral: peripheral.clone(),
@@ -1156,6 +1229,88 @@ async fn write_action_bindings(
 }
 
 #[tauri::command]
+async fn read_action_timing(
+    index: u8,
+    state: State<'_, AppState>,
+) -> Result<Option<ActionTiming>, String> {
+    if index >= 3 {
+        return Err("profile index is out of range".to_string());
+    }
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(characteristic) = connection.action_timing.as_ref() else {
+        return Ok(None);
+    };
+    send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
+    let packet = connection
+        .peripheral
+        .read(characteristic)
+        .await
+        .map_err(|err| format!("cannot read movement-action timing: {err}"))?;
+    let config = decode_action_timing(&packet)?;
+    if config.index != index {
+        return Err("device returned the wrong movement-action timing profile".to_string());
+    }
+    Ok(Some(config))
+}
+
+#[tauri::command]
+async fn write_action_timing(
+    timing: ActionTiming,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let payload = encode_action_timing(&timing)?;
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let characteristic = connection
+        .action_timing
+        .as_ref()
+        .ok_or_else(|| "update device firmware for movement-action timing".to_string())?;
+    send_control(connection, CTRL_SELECT_EDIT, Some(timing.index)).await?;
+    let original = connection
+        .peripheral
+        .read(characteristic)
+        .await
+        .map_err(|err| format!("cannot snapshot previous timing: {err}"))?;
+    if original.len() != payload.len() {
+        return Err("movement-action timing schema mismatch".to_string());
+    }
+    let apply: Result<(), String> = async {
+        connection
+            .peripheral
+            .write(characteristic, &payload, WriteType::WithResponse)
+            .await
+            .map_err(|err| format!("cannot write movement-action timing: {err}"))?;
+        let readback = connection
+            .peripheral
+            .read(characteristic)
+            .await
+            .map_err(|err| format!("cannot verify movement-action timing: {err}"))?;
+        if readback != payload {
+            return Err("movement-action timing readback differed".to_string());
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(reason) = apply {
+        if connection
+            .peripheral
+            .write(characteristic, &original, WriteType::WithResponse)
+            .await
+            .is_err()
+        {
+            return Err(format!("{reason}; rollback failed; reconnect and verify"));
+        }
+        return Err(format!("{reason}; previous timing restored"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn activate_profile(index: u8, state: State<'_, AppState>) -> Result<BridgeInfo, String> {
     if index >= 3 {
         return Err("profile index is out of range".to_string());
@@ -1263,6 +1418,8 @@ pub fn run() {
             read_transport_diagnostics,
             read_action_bindings,
             write_action_bindings,
+            read_action_timing,
+            write_action_timing,
             read_profile,
             write_profile,
             activate_profile,
