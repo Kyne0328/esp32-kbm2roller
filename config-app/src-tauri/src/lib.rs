@@ -28,6 +28,7 @@ const VARIATION_UUID: Uuid = Uuid::from_u128(0xf3641407_00b0_4240_ba50_05ca45bf8
 const RADIAL_UUID: Uuid = Uuid::from_u128(0xf3641408_00b0_4240_ba50_05ca45bf8abc);
 const DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf3641409_00b0_4240_ba50_05ca45bf8abc);
 const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05ca45bf8abc);
+const ACTION_BINDINGS_UUID: Uuid = Uuid::from_u128(0xf364140b_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -46,6 +47,7 @@ struct BleConnection {
     radial: Option<Characteristic>,
     diagnostics: Option<Characteristic>,
     host_diagnostics: Option<Characteristic>,
+    action_bindings: Option<Characteristic>,
     control: Characteristic,
     telemetry: Characteristic,
 }
@@ -121,6 +123,48 @@ struct ProfileConfig {
     wheel_down_button: u8,
     wheel_pulse_ms: u16,
     bindings: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ActionBindings {
+    index: u8,
+    enabled: bool,
+    bindings: Vec<u8>,
+}
+
+fn encode_action_bindings(map: &ActionBindings) -> Result<[u8; 8], String> {
+    if map.index >= 3 || map.bindings.len() != 5 {
+        return Err("invalid action-profile index or binding count".to_string());
+    }
+    let mut output = [0u8; 8];
+    output[0] = 1;
+    output[1] = map.index;
+    output[2] = u8::from(map.enabled);
+    for (i, &code) in map.bindings.iter().enumerate() {
+        if !(code == 0 || code == 0x80 || code == 0x81 ||
+             ((4..=0x52).contains(&code) &&
+              ![0x04, 0x07, 0x16, 0x1a, 0x29, 0x2c].contains(&code))) {
+            return Err("choose a supported key that is not WASD, Space, or Escape".to_string());
+        }
+        if code != 0 && map.bindings[..i].contains(&code) {
+            return Err("two actions cannot share the same activation key".to_string());
+        }
+        output[i + 3] = code;
+    }
+    Ok(output)
+}
+
+fn decode_action_bindings(data: &[u8]) -> Result<ActionBindings, String> {
+    if data.len() != 8 || data[0] != 1 || data[1] >= 3 || data[2] > 1 {
+        return Err("unsupported action bindings packet".to_string());
+    }
+    let actions = ActionBindings {
+        index: data[1],
+        enabled: data[2] != 0,
+        bindings: data[3..].to_vec(),
+    };
+    encode_action_bindings(&actions)?;
+    Ok(actions)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -629,6 +673,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == HOST_DIAGNOSTICS_UUID),
+        action_bindings: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == ACTION_BINDINGS_UUID),
         control: find_characteristic(&peripheral, CONTROL_UUID, "control")?,
         telemetry: find_characteristic(&peripheral, TELEMETRY_UUID, "telemetry")?,
         peripheral: peripheral.clone(),
@@ -1022,6 +1070,89 @@ async fn write_profile(profile: ProfileConfig, state: State<'_, AppState>) -> Re
     Ok(())
 }
 
+
+#[tauri::command]
+async fn read_action_bindings(
+    index: u8,
+    state: State<'_, AppState>,
+) -> Result<Option<ActionBindings>, String> {
+    if index >= 3 {
+        return Err("profile index is out of range".to_string());
+    }
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(characteristic) = connection.action_bindings.as_ref() else {
+        return Ok(None);
+    };
+    send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
+    let packet = connection
+        .peripheral
+        .read(characteristic)
+        .await
+        .map_err(|err| format!("cannot read movement action keys: {err}"))?;
+    let map = decode_action_bindings(&packet)?;
+    if map.index != index {
+        return Err("device returned the wrong movement-action profile".to_string());
+    }
+    Ok(Some(map))
+}
+
+#[tauri::command]
+async fn write_action_bindings(
+    actions: ActionBindings,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let new_data = encode_action_bindings(&actions)?;
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let characteristic = connection
+        .action_bindings
+        .as_ref()
+        .ok_or_else(|| "update s3pad firmware to configure movement action keys".to_string())?;
+    send_control(connection, CTRL_SELECT_EDIT, Some(actions.index)).await?;
+    let previous = connection
+        .peripheral
+        .read(characteristic)
+        .await
+        .map_err(|err| format!("cannot snapshot movement action keys: {err}"))?;
+    if previous.len() != new_data.len() {
+        return Err("device movement action key schema is incompatible".to_string());
+    }
+    let result: Result<(), String> = async {
+        connection
+            .peripheral
+            .write(characteristic, &new_data, WriteType::WithResponse)
+            .await
+            .map_err(|err| format!("cannot change movement action keys: {err}"))?;
+        let verified = connection
+            .peripheral
+            .read(characteristic)
+            .await
+            .map_err(|err| format!("cannot verify movement action keys: {err}"))?;
+        if verified != new_data {
+            return Err("device did not retain the requested movement action keys".to_string());
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(reason) = result {
+        if connection
+            .peripheral
+            .write(characteristic, &previous, WriteType::WithResponse)
+            .await
+            .is_err()
+        {
+            return Err(format!("{reason}; rollback failed, reconnect and verify"));
+        }
+        return Err(format!("{reason}; original action keys restored"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn activate_profile(index: u8, state: State<'_, AppState>) -> Result<BridgeInfo, String> {
     if index >= 3 {
@@ -1128,6 +1259,8 @@ pub fn run() {
             disconnect_bridge,
             get_bridge_info,
             read_transport_diagnostics,
+            read_action_bindings,
+            write_action_bindings,
             read_profile,
             write_profile,
             activate_profile,
