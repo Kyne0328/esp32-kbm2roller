@@ -111,6 +111,8 @@ uint8_t bridge_profile_active_index(void);
 /* Runtime edits take effect immediately but are not persistent until bridge_profiles_save(). */
 esp_err_t bridge_profile_set(uint8_t index, const bridge_profile_t *profile);
 esp_err_t bridge_profile_reset(uint8_t index);
+/* Persist ONLY the reset target; never persist other profiles' pending live edits. */
+esp_err_t bridge_profile_reset_persist(uint8_t index);
 esp_err_t bridge_profiles_reset_all(void);
 
 /* Profile selection is persisted independently so switching profiles does not accidentally

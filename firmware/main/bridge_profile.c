@@ -253,6 +253,30 @@ static bool action_store_valid(const action_store_t *store)
         if (!action_map_valid(&store->profiles[i])) return false;
     return true;
 }
+
+/* Upgrade only the five persisted legacy actions. Newly introduced bindings
+ * retain defaults unless a custom legacy binding conflicts with them. */
+static void upgrade_legacy_action_store(action_store_t *next,
+                                        const action_store_v1_t *legacy)
+{
+    if (!next || !legacy || legacy->version != 1) return;
+    const uint8_t legacy_defaults[5] = {0x3F, 0x40, 0x41, 0x42, 0x43};
+    for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
+        bridge_action_bindings_t upgraded = action_defaults();
+        upgraded.enabled = legacy->profiles[i].enabled;
+        if (memcmp(legacy->profiles[i].bindings,
+                   legacy_defaults, sizeof(legacy_defaults)) != 0) {
+            memcpy(upgraded.bindings, legacy->profiles[i].bindings,
+                   sizeof(legacy_defaults));
+            for (unsigned j = 5; j < BRIDGE_ACTION_COUNT; ++j)
+                for (unsigned k = 0; k < j; ++k)
+                    if (upgraded.bindings[j] &&
+                        upgraded.bindings[j] == upgraded.bindings[k])
+                        upgraded.bindings[j] = 0;
+        }
+        if (action_map_valid(&upgraded)) next->profiles[i] = upgraded;
+    }
+}
 esp_err_t bridge_action_bindings_get(uint8_t index, bridge_action_bindings_t *out)
 {
     if (!out || index >= BRIDGE_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
@@ -741,24 +765,11 @@ esp_err_t bridge_profiles_init(void)
         size_t old_size = sizeof(old_actions);
         if (nvs_get_blob(h, NVS_ACTIONS_V1, &old_actions, &old_size) == ESP_OK &&
             old_size == sizeof(old_actions) && old_actions.version == 1) {
-            /* Preserve customized first-five bindings. Replace *unchanged*
-             * legacy F6-F10 defaults with accessible bindings on upgrade. */
-            const uint8_t legacy_defaults[5] = {0x3F,0x40,0x41,0x42,0x43};
-            for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
-                bridge_action_bindings_t upgraded = action_defaults();
-                if (memcmp(old_actions.profiles[i].bindings,
-                           legacy_defaults, sizeof(legacy_defaults)) != 0) {
-                    upgraded.enabled = old_actions.profiles[i].enabled;
-                    memcpy(upgraded.bindings, old_actions.profiles[i].bindings,
-                           sizeof(legacy_defaults));
-                    for (unsigned j = 5; j < BRIDGE_ACTION_COUNT; ++j)
-                        for (unsigned k = 0; k < j; ++k)
-                            if (upgraded.bindings[j] &&
-                                upgraded.bindings[j] == upgraded.bindings[k])
-                                upgraded.bindings[j] = 0;
-                } else upgraded.enabled = old_actions.profiles[i].enabled;
-                if (action_map_valid(&upgraded)) s_actions.profiles[i] = upgraded;
-            }
+            action_store_t upgraded = s_actions;
+            upgrade_legacy_action_store(&upgraded, &old_actions);
+            taskENTER_CRITICAL(&s_mux);
+            s_actions = upgraded;
+            taskEXIT_CRITICAL(&s_mux);
         }
     }
     action_extra_timing_store_t extra_saved;
@@ -1030,6 +1041,123 @@ esp_err_t bridge_profile_reset(uint8_t index)
     return ESP_OK;
 }
 
+/*
+ * Reset one profile without saving other profiles' live (possibly unsaved)
+ * settings. Read the durable NVS baseline, overlay only the selected index,
+ * then publish the committed reset into live RAM. Missing optional records
+ * are reconstructed from firmware defaults, never the dirty RAM snapshot.
+ */
+esp_err_t bridge_profile_reset_persist(uint8_t index)
+{
+    if (index >= BRIDGE_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+
+    profile_store_t persisted_profiles;
+    size_t size = sizeof(persisted_profiles);
+    err = nvs_get_blob(h, NVS_PROFILES, &persisted_profiles, &size);
+    if (err != ESP_OK || size != sizeof(persisted_profiles) ||
+        !store_valid(&persisted_profiles)) {
+        nvs_close(h);
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+
+    action_store_t persisted_actions = {.version = 2};
+    action_timing_store_t persisted_timings = {.version = 1};
+    action_extra_timing_store_t persisted_extra = {.version = 1};
+    native_scale_store_t persisted_native = {.version = 1};
+    for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
+        persisted_actions.profiles[i] = action_defaults();
+        persisted_timings.profiles[i] = action_timing_defaults();
+        persisted_extra.profiles[i] = action_extra_defaults();
+        persisted_native.profiles[i] = (bridge_native_scale_t){100, 100};
+    }
+
+    action_store_t saved_actions;
+    size = sizeof(saved_actions);
+    err = nvs_get_blob(h, NVS_ACTIONS, &saved_actions, &size);
+    if (err == ESP_OK) {
+        if (size != sizeof(saved_actions) || !action_store_valid(&saved_actions))
+            goto invalid_reset_store;
+        persisted_actions = saved_actions;
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        action_store_v1_t legacy;
+        size_t legacy_size = sizeof(legacy);
+        err = nvs_get_blob(h, NVS_ACTIONS_V1, &legacy, &legacy_size);
+        if (err == ESP_OK) {
+            if (legacy_size != sizeof(legacy) || legacy.version != 1)
+                goto invalid_reset_store;
+            upgrade_legacy_action_store(&persisted_actions, &legacy);
+        } else if (err != ESP_ERR_NVS_NOT_FOUND) goto exit_reset;
+    } else goto exit_reset;
+
+    action_timing_store_t saved_timings;
+    size = sizeof(saved_timings);
+    err = nvs_get_blob(h, NVS_ACTION_TIMING, &saved_timings, &size);
+    if (err == ESP_OK) {
+        if (size != sizeof(saved_timings) || !action_timing_store_valid(&saved_timings))
+            goto invalid_reset_store;
+        persisted_timings = saved_timings;
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) goto exit_reset;
+
+    action_extra_timing_store_t saved_extra;
+    size = sizeof(saved_extra);
+    err = nvs_get_blob(h, NVS_ACTION_EXTRA_TIMING, &saved_extra, &size);
+    if (err == ESP_OK) {
+        if (size != sizeof(saved_extra) || !action_extra_store_valid(&saved_extra))
+            goto invalid_reset_store;
+        persisted_extra = saved_extra;
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) goto exit_reset;
+
+    native_scale_store_t saved_native;
+    size = sizeof(saved_native);
+    err = nvs_get_blob(h, NVS_NATIVE_SCALE, &saved_native, &size);
+    if (err == ESP_OK) {
+        if (size != sizeof(saved_native) || saved_native.version != 1)
+            goto invalid_reset_store;
+        for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+            if (!native_scale_valid(&saved_native.profiles[i]))
+                goto invalid_reset_store;
+        persisted_native = saved_native;
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) goto exit_reset;
+
+    persisted_profiles.profiles[index] = make_default_profile(index);
+    persisted_actions.profiles[index] = action_defaults();
+    persisted_timings.profiles[index] = action_timing_defaults();
+    persisted_extra.profiles[index] = action_extra_defaults();
+    persisted_native.profiles[index] = (bridge_native_scale_t){100, 100};
+
+    err = nvs_set_blob(h, NVS_PROFILES, &persisted_profiles,
+                       sizeof(persisted_profiles));
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_ACTIONS, &persisted_actions,
+                           sizeof(persisted_actions));
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_ACTION_TIMING, &persisted_timings,
+                           sizeof(persisted_timings));
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_ACTION_EXTRA_TIMING, &persisted_extra,
+                           sizeof(persisted_extra));
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_NATIVE_SCALE, &persisted_native,
+                           sizeof(persisted_native));
+    if (err == ESP_OK)
+        err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+
+    /* Only the selected profile changes in live RAM; pending edits to all
+     * other profiles remain live and may still be explicitly saved later. */
+    return bridge_profile_reset(index);
+
+invalid_reset_store:
+    err = ESP_ERR_INVALID_STATE;
+exit_reset:
+    nvs_close(h);
+    return err;
+}
+
 esp_err_t bridge_profiles_reset_all(void)
 {
     load_defaults();
@@ -1042,11 +1170,12 @@ esp_err_t bridge_profile_set_active(uint8_t index)
         return ESP_ERR_INVALID_ARG;
     }
 
+    /* Never report activation failure after changing the live selection. */
+    const esp_err_t err = save_active_index(index);
+    if (err != ESP_OK) return err;
     taskENTER_CRITICAL(&s_mux);
     s_active = index;
     taskEXIT_CRITICAL(&s_mux);
-
-    const esp_err_t err = save_active_index(index);
     bridge_profile_t profile;
     bridge_profile_get(index, &profile);
     ESP_LOGI(TAG, "profile -> %u/%u: %s", (unsigned)(index + 1),

@@ -76,6 +76,7 @@
     otaStatus: null,
     otaUploading: false,
     hydrating: false,
+    profileLoadId: 0,
     unsaved: false,
     liveWriteTimer: null,
     writeChain: Promise.resolve(),
@@ -219,7 +220,7 @@
   }
 
   function renderActionBindings() {
-    const supported = Boolean(state.connected && state.actions);
+    const supported = Boolean(state.connected && !state.hydrating && !state.connecting && state.actions);
     $("actions-support").textContent = supported
       ? (PROFILE_NAMES[state.selectedProfile] + " profile · " + state.actions.bindings.length +
         " independent actions · native HID only")
@@ -346,7 +347,7 @@
 
 
   function renderActionTiming() {
-    const supported = Boolean(state.connected && state.actionTiming);
+    const supported = Boolean(state.connected && !state.hydrating && !state.connecting && state.actionTiming);
     $("action-timing-support").textContent = supported
       ? PROFILE_NAMES[state.selectedProfile] +
         " profile · applies live; Save to device persists timings"
@@ -409,7 +410,7 @@
 
 
   function renderExtraTiming() {
-    const supported = Boolean(state.connected && state.extraTiming &&
+    const supported = Boolean(state.connected && !state.hydrating && !state.connecting && state.extraTiming &&
       state.actions?.bindings?.length === ACTION_NAMES.length);
     $("action-extra-support").textContent = supported
       ? PROFILE_NAMES[state.selectedProfile] + " profile · applies live; Save to device persists"
@@ -557,9 +558,9 @@
         : "Select to connect over BLE";
 
     $("offline-banner").classList.toggle("is-hidden", state.connected);
-    $("save-profile").disabled = !state.connected || !state.unsaved;
-    $("activate-profile").disabled = !state.connected || state.info?.active_profile === state.selectedProfile;
-    $("reset-profile").disabled = !state.connected;
+    $("save-profile").disabled = !state.connected || state.hydrating || state.connecting || !state.profile || !state.unsaved;
+    $("activate-profile").disabled = !state.connected || state.hydrating || state.connecting || !state.profile || state.info?.active_profile === state.selectedProfile;
+    $("reset-profile").disabled = !state.connected || state.hydrating || state.connecting || !state.profile;
     $("lab-import").disabled = !state.connected || !state.profile;
     renderActionBindings();
     renderActionTiming();
@@ -589,7 +590,7 @@
       $("live-state").textContent = "Synced";
     }
 
-    const disable = !state.connected;
+    const disable = !state.connected || state.hydrating || state.connecting;
     document.querySelectorAll(".view input, .view select").forEach((control) => {
       control.disabled = disable;
     });
@@ -649,7 +650,7 @@
       button.classList.toggle("is-active-profile", state.info?.active_profile === index);
       button.setAttribute("aria-selected", String(index === state.selectedProfile));
     });
-    $("activate-profile").disabled = !state.connected || state.info?.active_profile === state.selectedProfile;
+    $("activate-profile").disabled = !state.connected || state.hydrating || state.connecting || !state.profile || state.info?.active_profile === state.selectedProfile;
     renderProfileBackup();
   }
 
@@ -842,6 +843,20 @@
     };
   }
 
+  function enqueueSessionCommand(command, args = {}) {
+    const epoch = state.writeEpoch;
+    const operation = state.writeChain.then(async () => {
+      if (!state.connected || epoch !== state.writeEpoch)
+        throw Error("The BLE session changed before the operation.");
+      const result = await invoke(command, args);
+      if (epoch !== state.writeEpoch)
+        throw Error("The BLE session changed during the operation.");
+      return result;
+    });
+    state.writeChain = operation.catch(() => {});
+    return operation;
+  }
+
   function enqueueProfileWrite(profile) {
     /* Serialize all GATT writes, including requests that are still in flight when
      * a new slider event arrives. Never let an old session write to a new bridge. */
@@ -875,7 +890,7 @@
   }
 
   function queueLiveWrite() {
-    if (state.hydrating || !state.connected || !state.profile) return;
+    if (state.hydrating || state.connecting || !state.connected || !state.profile) return;
     state.profile = formToProfile();
     updateValueLabels();
     clearTimeout(state.liveWriteTimer);
@@ -891,57 +906,99 @@
     }, 120);
   }
 
-  async function loadProfile(index, strict = false) {
+  async function loadProfile(index, strict = false, flushPending = true) {
     if (!state.connected) {
       state.selectedProfile = index;
       updateProfileTabs();
       return;
     }
 
+    const epoch = state.writeEpoch;
+    const requestId = ++state.profileLoadId;
     try {
-      await flushLiveWrite();
+      // Only flush edits for the currently displayed profile and bridge.
+      // The initial load on a new bridge must be read-only.
+      if (flushPending) await flushLiveWrite();
+      await state.writeChain;
+      if (epoch !== state.writeEpoch || requestId !== state.profileLoadId) return;
       state.hydrating = true;
+      updateConnectionUi();
       setBusy(`Loading ${PROFILE_NAMES[index]}…`);
+
+      // Stage all reads; never pair one profile's index with another's form.
       const profile = await invoke("read_profile", { index });
+      const actions = await invoke("read_action_bindings", { index });
+      const actionTiming = await invoke("read_action_timing", { index });
+      const extraTiming = await invoke("read_action_extra_timing", { index });
+      const nativeAxes = await invoke("read_native_axes", { index });
+      if (epoch !== state.writeEpoch || requestId !== state.profileLoadId) return;
+      if (profile?.index !== index || (actions && actions.index !== index) ||
+          (actionTiming && actionTiming.index !== index) ||
+          (extraTiming && extraTiming.index !== index) ||
+          (nativeAxes && nativeAxes.index !== index))
+        throw Error("Bridge returned settings for the wrong profile.");
+
       state.profile = profile;
-      state.actions = await invoke("read_action_bindings", { index });
-      state.actionTiming = await invoke("read_action_timing", { index });
-      state.extraTiming = await invoke("read_action_extra_timing", { index });
-      state.nativeAxes = await invoke("read_native_axes", { index });
+      state.actions = actions;
+      state.actionTiming = actionTiming;
+      state.extraTiming = extraTiming;
+      state.nativeAxes = nativeAxes;
       state.captureAction = null;
       state.selectedProfile = index;
       syncProfileToForm();
       updateProfileTabs();
-      updateConnectionUi();
     } catch (error) {
       if (strict) throw error;
       showToast(errorMessage(error), true);
     } finally {
-      state.hydrating = false;
+      if (requestId === state.profileLoadId) {
+        state.hydrating = false;
+        updateConnectionUi();
+      }
     }
   }
 
   async function connectDevice(device) {
     if (state.connecting) return;
-    state.writeEpoch++;
+    const replacing = state.connected;
+    if (replacing && (state.unsaved || state.liveWriteTimer !== null) &&
+        !window.confirm("The current bridge has unsaved live settings. Switch without saving them?"))
+      return;
     state.connecting = true;
+    state.writeEpoch++;
+    state.profileLoadId++;
+    clearTimeout(state.liveWriteTimer);
+    state.liveWriteTimer = null;
+
+    // No cached values from bridge A may be applied to bridge B.
+    state.connected = false;
+    state.info = null;
+    state.profile = null;
+    state.actions = null;
+    state.actionTiming = null;
+    state.extraTiming = null;
+    state.nativeAxes = null;
+    state.captureAction = null;
+    state.unsaved = false;
     state.deviceName = device.name;
     updateConnectionUi();
     setBusy("Connecting…");
 
     try {
+      await state.writeChain; // drain any in-flight write against bridge A
+      if (replacing) await invoke("disconnect_bridge");
       const info = await invoke("connect_bridge", { id: device.id });
       state.connected = true;
       state.info = info;
-      state.selectedProfile = info.active_profile;
       state.unsaved = info.dirty;
+      await loadProfile(info.active_profile, true, false);
+      if (!state.profile) throw Error("Bridge profile could not be loaded.");
       if ($("device-dialog").open) $("device-dialog").close();
-      updateConnectionUi();
       updateInfoUi();
-      await loadProfile(info.active_profile, true);
       showToast("Bridge connected. Changes now apply live.");
     } catch (error) {
       state.writeEpoch++;
+      state.profileLoadId++;
       await invoke("disconnect_bridge").catch(() => {});
       showToast(`Could not load secure bridge settings: ${errorMessage(error)}. Pair the bridge in Windows Bluetooth settings.`, true);
       state.connected = false;
@@ -951,18 +1008,23 @@
       state.actionTiming = null;
       state.extraTiming = null;
       state.nativeAxes = null;
-      updateConnectionUi();
+      state.captureAction = null;
+      state.unsaved = false;
     } finally {
       state.connecting = false;
+      state.hydrating = false;
       updateConnectionUi();
+      updateInfoUi();
     }
   }
 
   async function disconnectCurrent() {
     state.writeEpoch++;
+    state.profileLoadId++;
     clearTimeout(state.liveWriteTimer);
     state.liveWriteTimer = null;
     try {
+      await state.writeChain;
       await invoke("disconnect_bridge");
     } catch (error) {
       showToast(errorMessage(error), true);
@@ -972,8 +1034,9 @@
     state.profile = null;
     state.actions = null;
     state.timelineStatus = null;
-      state.actionTiming = null;
-      state.extraTiming = null;
+    state.actionTiming = null;
+    state.extraTiming = null;
+    state.nativeAxes = null;
     state.captureAction = null;
     state.unsaved = false;
     updateConnectionUi();
@@ -1094,7 +1157,7 @@
 
 
   function renderNativeAxes() {
-    const ready = Boolean(state.connected && state.nativeAxes);
+    const ready = Boolean(state.connected && !state.hydrating && !state.connecting && state.nativeAxes);
     const axes = state.nativeAxes;
     $("native-scale-support").textContent = !state.connected
       ? "Connect to check native mouse scaling support."
@@ -1974,9 +2037,9 @@
     $("save-profile").addEventListener("click", async () => {
       try {
         await flushLiveWrite();
-        await state.writeChain;
-        state.info = await invoke("save_profiles");
-        state.unsaved = false;
+        const info = await enqueueSessionCommand("save_profiles");
+        state.info = info;
+        state.unsaved = info.dirty;
         updateConnectionUi();
         updateInfoUi();
         showToast("Profiles saved to the ESP32.");
@@ -1988,42 +2051,51 @@
     $("activate-profile").addEventListener("click", async () => {
       try {
         await flushLiveWrite();
-        state.info = await invoke("activate_profile", { index: state.selectedProfile });
+        const index = state.selectedProfile;
+        state.info = await enqueueSessionCommand("activate_profile", { index });
         updateInfoUi();
         updateConnectionUi();
-        showToast(`${PROFILE_NAMES[state.selectedProfile]} is now active.`);
+        showToast(`${PROFILE_NAMES[index]} is now active.`);
       } catch (error) {
         showToast(errorMessage(error), true);
       }
     });
 
     $("reset-profile").addEventListener("click", async () => {
-      if (!state.connected) return;
-      const name = PROFILE_NAMES[state.selectedProfile];
-      if (!window.confirm(`Reset ${name} to the firmware defaults? This reset is saved immediately.`)) {
+      if (!state.connected || state.hydrating) return;
+      const index = state.selectedProfile;
+      const name = PROFILE_NAMES[index];
+      if (!window.confirm(`Reset ${name} to firmware defaults? Only this profile will be saved; other profiles' unsaved edits remain unsaved.`))
         return;
-      }
+      clearTimeout(state.liveWriteTimer);
+      state.liveWriteTimer = null;
+      const epoch = state.writeEpoch;
+      let resetApplied = false;
+      state.hydrating = true;
+      updateConnectionUi();
       try {
-        clearTimeout(state.liveWriteTimer);
-        state.liveWriteTimer = null;
-        await state.writeChain;
-        state.profile = await invoke("reset_profile", { index: state.selectedProfile });
-        state.actions = await invoke("read_action_bindings", { index: state.selectedProfile });
-        state.actionTiming = await invoke("read_action_timing", { index: state.selectedProfile });
-        state.extraTiming = await invoke("read_action_extra_timing", { index: state.selectedProfile });
-        state.nativeAxes = await invoke("read_native_axes", { index: state.selectedProfile });
-        renderNativeAxes();
-        renderActionBindings();
-        renderActionTiming();
-        renderExtraTiming();
+        await enqueueSessionCommand("reset_profile", { index });
+        resetApplied = true;
+        await loadProfile(index, true, false);
+        if (epoch !== state.writeEpoch) return;
         state.info = await invoke("get_bridge_info");
-        state.unsaved = false;
-        syncProfileToForm();
-        updateConnectionUi();
+        if (epoch !== state.writeEpoch) return;
+        state.unsaved = state.info.dirty;
         updateInfoUi();
-        showToast(`${name} reset to defaults.`);
+        showToast(`${name} reset to defaults. Other pending edits were not saved.`);
       } catch (error) {
-        showToast(errorMessage(error), true);
+        if (resetApplied && epoch === state.writeEpoch) {
+          // Never allow an old form to write back over a successfully reset profile.
+          state.profile = null;
+          state.actions = null;
+          state.actionTiming = null;
+          state.extraTiming = null;
+          state.nativeAxes = null;
+        }
+        showToast(errorMessage(error) + (resetApplied ? " Reconnect to verify the reset." : ""), true);
+      } finally {
+        state.hydrating = false;
+        updateConnectionUi();
       }
     });
 
@@ -2048,7 +2120,9 @@
     });
 
     await listen("bridge-disconnected", () => {
+      if (state.connecting) return;
       state.writeEpoch++;
+      state.profileLoadId++;
       clearTimeout(state.liveWriteTimer);
       state.liveWriteTimer = null;
       if (!state.connected && !state.connecting) return;
@@ -2059,14 +2133,17 @@
       state.actions = null;
       state.actionTiming = null;
       state.extraTiming = null;
+      state.nativeAxes = null;
       state.captureAction = null;
       state.unsaved = false;
+      state.hydrating = false;
       updateConnectionUi();
       updateInfoUi();
       showToast("BLE settings link disconnected.", true);
     });
 
     await listen("bridge-connected", (event) => {
+      if (state.connecting) return;
       state.info = event.payload;
       updateInfoUi();
     });

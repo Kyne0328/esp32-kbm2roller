@@ -5,6 +5,9 @@ but no GitHub Actions job has physical ESP32 boards, powered USB hubs, or a
 Windows USB protocol analyzer. A green build cannot establish USB compatibility
 or device-side timing performance.
 
+The step-by-step profile reboot and cross-device release criteria live in
+[PROFILE-PERSISTENCE-GATE.md](PROFILE-PERSISTENCE-GATE.md).
+
 ## Automated release gates
 
 - Native C suite: parser rollover and malformed reports, merging, USB

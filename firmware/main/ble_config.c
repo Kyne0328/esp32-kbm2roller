@@ -557,13 +557,11 @@ static int control_access(uint16_t conn_handle, uint16_t attr_handle,
         break;
 
     case CTRL_RESET_EDIT:
-        err = bridge_profile_reset(s_edit_profile);
+        err = bridge_profile_reset_persist(s_edit_profile);
         if (err == ESP_OK) {
-            err = bridge_profiles_save();
-        }
-        if (err == ESP_OK) {
-            s_dirty = false;
-            ESP_LOGI(TAG, "profile %u reset to firmware defaults", (unsigned)s_edit_profile);
+            /* Do not clear s_dirty: some other profile may have pending edits. */
+            ESP_LOGI(TAG, "profile %u reset to defaults in NVS (other profiles untouched)",
+                     (unsigned)s_edit_profile);
         }
         break;
 

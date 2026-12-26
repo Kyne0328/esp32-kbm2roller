@@ -117,6 +117,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
 "$out"
 rm -f "$out"
 
+out="$root/.native-test-profile-persistence"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/tests/stubs" -I"$root/firmware/main" \
+  "$root/firmware/main/bridge_profile.c" "$root/tests/test_profile_persistence.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-ota-role"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/ota_image_role.c" "$root/tests/test_ota_image_role.c" -o "$out"
@@ -158,6 +164,8 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/hid_report_parser.c" "$root/tests/test_hid_report_parser.c" -o "$out"
 "$out"
 rm -f "$out"
+
+node "$root/tests/test_config_app_session.cjs"
 
 python3 -m py_compile "$root/scripts/capture_xinput.py" "$root/scripts/compare_input_traces.py" \
   "$root/scripts/analyze_stick_physics.py" "$root/scripts/analyze_gameplay_statistics.py" \
