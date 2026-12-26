@@ -16,6 +16,7 @@ tauri-build = { version = "2.8.1", features = [] }
 btleplug = "0.13.6"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 tauri = { version = "2.13.1", features = [] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uuid = "1"

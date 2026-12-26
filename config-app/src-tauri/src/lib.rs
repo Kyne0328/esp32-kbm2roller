@@ -13,6 +13,7 @@ use btleplug::{
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 use tokio::{sync::Mutex, time};
 use uuid::Uuid;
@@ -34,6 +35,8 @@ const TRANSITION_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140d_00b0_4240_b
 const TRACE_CONTROL_UUID: Uuid = Uuid::from_u128(0xf364140e_00b0_4240_ba50_05ca45bf8abc);
 const TRACE_RECORD_UUID: Uuid = Uuid::from_u128(0xf364140f_00b0_4240_ba50_05ca45bf8abc);
 const NATIVE_PROXY_UUID: Uuid = Uuid::from_u128(0xf3641410_00b0_4240_ba50_05ca45bf8abc);
+const OTA_CONTROL_UUID: Uuid = Uuid::from_u128(0xf3641411_00b0_4240_ba50_05ca45bf8abc);
+const OTA_DATA_UUID: Uuid = Uuid::from_u128(0xf3641412_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -56,6 +59,8 @@ struct BleConnection {
     trace_control: Option<Characteristic>,
     trace_record: Option<Characteristic>,
     native_proxy: Option<Characteristic>,
+    ota_control: Option<Characteristic>,
+    ota_data: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
     action_timing: Option<Characteristic>,
     control: Characteristic,
@@ -334,6 +339,59 @@ fn decode_native_proxy_status(bytes: &[u8]) -> Result<NativeProxyStatus, String>
     })
 }
 
+
+#[derive(Debug, Clone, Serialize)]
+struct OtaStatus {
+    state: u8,
+    error: u8,
+    hash_parts: u8,
+    total_bytes: u32,
+    received_bytes: u32,
+    physical_confirmed: bool,
+    partition: u8,
+}
+#[derive(Debug, Clone, Serialize)]
+struct OtaProgress {
+    sent: usize,
+    total: usize,
+}
+fn decode_ota_status(payload: &[u8]) -> Result<OtaStatus, String> {
+    if payload.len() != 20 || payload[0] != 1 || payload[1] > 3 {
+        return Err("unsupported OTA status from device".to_string());
+    }
+    let read32 = |offset: usize| u32::from_le_bytes([
+        payload[offset], payload[offset + 1], payload[offset + 2], payload[offset + 3]
+    ]);
+    Ok(OtaStatus {
+        state: payload[1],
+        error: payload[2],
+        hash_parts: payload[3],
+        total_bytes: read32(4),
+        received_bytes: read32(8),
+        physical_confirmed: payload[12] == 1,
+        partition: payload[13],
+    })
+}
+async fn read_ota_from(conn: &BleConnection) -> Result<OtaStatus, String> {
+    let ch = conn.ota_control.as_ref()
+        .ok_or_else(|| "OTA is not available on this firmware".to_string())?;
+    let bytes = conn.peripheral.read(ch).await
+        .map_err(|e| format!("cannot read firmware update status: {e}"))?;
+    decode_ota_status(&bytes)
+}
+async fn ota_command(conn: &BleConnection, op: u8, payload: &[u8]) -> Result<(), String> {
+    if payload.len() > 18 {
+        return Err("OTA control payload exceeds BLE characteristic limit".to_string());
+    }
+    let ch = conn.ota_control.as_ref()
+        .ok_or_else(|| "firmware OTA control characteristic is missing".to_string())?;
+    let mut bytes = [0u8; 20];
+    bytes[0] = 1;
+    bytes[1] = op;
+    bytes[2..2 + payload.len()].copy_from_slice(payload);
+    conn.peripheral.write(ch, &bytes, WriteType::WithResponse).await
+        .map_err(|e| format!("OTA operation {op} rejected: {e}"))
+}
 #[derive(Debug, Clone, Serialize)]
 struct InputTraceStatus {
     enabled: bool,
@@ -895,6 +953,14 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == NATIVE_PROXY_UUID),
+        ota_control: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == OTA_CONTROL_UUID),
+        ota_data: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == OTA_DATA_UUID),
         action_timing: peripheral
             .characteristics()
             .into_iter()
@@ -1007,6 +1073,80 @@ async fn read_transport_diagnostics(
         diagnostics.transitions = Some(decode_native_transition_diagnostics(&transition_packet)?);
     }
     Ok(Some(diagnostics))
+}
+
+
+#[tauri::command]
+async fn read_ota_status(state: State<'_, AppState>) -> Result<Option<OtaStatus>, String> {
+    let guard = state.connection.lock().await;
+    let conn = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    if conn.ota_control.is_none() || conn.ota_data.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(read_ota_from(conn).await?))
+}
+
+#[tauri::command]
+async fn upload_ota_image(
+    image: Vec<u8>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<OtaStatus, String> {
+    if image.len() < 512 || image.len() > 1_900_544 || image[0] != 0xe9 {
+        return Err("Select an ESP32 application .bin that fits the OTA partition".to_string());
+    }
+    let guard = state.connection.lock().await;
+    let conn = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let data_ch = conn.ota_data.as_ref()
+        .ok_or_else(|| "the device does not support BLE OTA image delivery".to_string())?;
+    let status = read_ota_from(conn).await?;
+    if !status.physical_confirmed {
+        return Err("Hold the device's physical OTA confirmation button before starting".to_string());
+    }
+    if status.state == 1 || status.state == 2 {
+        return Err("Device has an active or already validated update; abort or reboot first".to_string());
+    }
+    let image_len = u32::try_from(image.len())
+        .map_err(|_| "firmware image is too large".to_string())?;
+    let digest = Sha256::digest(&image);
+    ota_command(conn, 1, &image_len.to_le_bytes()).await?;
+    let send_result: Result<(), String> = async {
+        for (idx, block) in image.chunks(16).enumerate() {
+            let offset = idx * 16;
+            let mut packet = Vec::with_capacity(20);
+            packet.extend_from_slice(&(offset as u32).to_le_bytes());
+            packet.extend_from_slice(block);
+            conn.peripheral.write(data_ch, &packet, WriteType::WithResponse).await
+                .map_err(|e| format!("firmware write at offset {offset} failed: {e}"))?;
+            if idx % 64 == 0 || offset + block.len() == image.len() {
+                let _ = app.emit("ota-progress", OtaProgress {
+                    sent: offset + block.len(), total: image.len()
+                });
+            }
+        }
+        ota_command(conn, 2, &digest[..16]).await?;
+        ota_command(conn, 3, &digest[16..]).await?;
+        ota_command(conn, 4, &[]).await?;
+        Ok(())
+    }.await;
+    if let Err(reason) = send_result {
+        let _ = ota_command(conn, 5, &[]).await;
+        return Err(reason);
+    }
+    let status = read_ota_from(conn).await?;
+    if status.state != 2 || status.received_bytes != image_len {
+        return Err(format!("device did not validate the complete OTA image; error {}",
+                           status.error));
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn abort_ota_update(state: State<'_, AppState>) -> Result<OtaStatus, String> {
+    let guard = state.connection.lock().await;
+    let conn = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    ota_command(conn, 5, &[]).await?;
+    read_ota_from(conn).await
 }
 
 #[tauri::command]
@@ -1723,6 +1863,9 @@ pub fn run() {
             read_transport_diagnostics,
             read_native_proxy_status,
             set_native_proxy,
+            read_ota_status,
+            upload_ota_image,
+            abort_ota_update,
             get_trace_status,
             set_trace_enabled,
             clear_trace,
