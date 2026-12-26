@@ -832,8 +832,14 @@ static void proxy_install_pending(void)
     }
     taskEXIT_CRITICAL(&s_proxy_lock);
     if (updated) {
-        s_proxy_configuration[TUD_CONFIG_DESC_LEN+7] = (uint8_t)s_proxy_report_length;
-        s_proxy_configuration[TUD_CONFIG_DESC_LEN+8] = (uint8_t)(s_proxy_report_length >> 8);
+        /* USB config(9), interface(9), HID descriptor: report length is at
+         * HID offset 7/8. The previous offsets +7/+8 overwrote the
+         * interface protocol/iInterface fields, corrupting enumeration. */
+        const size_t hid_report_size_offset = TUD_CONFIG_DESC_LEN + 9 + 7;
+        s_proxy_configuration[hid_report_size_offset] =
+            (uint8_t)s_proxy_report_length;
+        s_proxy_configuration[hid_report_size_offset + 1] =
+            (uint8_t)(s_proxy_report_length >> 8);
         if (s_proxy_reports) xQueueReset(s_proxy_reports);
         taskENTER_CRITICAL(&s_proxy_cache_lock);
         memset(s_proxy_input_cache, 0, sizeof(s_proxy_input_cache));
