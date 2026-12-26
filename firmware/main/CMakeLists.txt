@@ -75,6 +75,9 @@ if(NOT CONFIG_APP_LINK_DISABLED)
     if(CONFIG_APP_LINK_BACKCHANNEL)
         list(APPEND srcs "link_management.c")
     endif()
+    if(CONFIG_APP_USB_PROXY)
+        list(APPEND srcs "link_proxy_transport.c")
+    endif()
 endif()
 
 idf_component_register(

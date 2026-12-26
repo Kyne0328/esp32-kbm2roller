@@ -52,6 +52,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
 "$out"
 rm -f "$out"
 
+out="$root/.native-test-proxy-link"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
+  "$root/firmware/main/link_proxy_transport.c" "$root/tests/test_link_proxy_transport.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-link-mgmt"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/link_management.c" "$root/tests/test_link_management.c" -o "$out"

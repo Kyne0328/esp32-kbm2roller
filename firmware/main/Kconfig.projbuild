@@ -248,6 +248,18 @@ menu "HID bridge (application configuration)"
             injection or a general USB control proxy. Existing one-way builds
             retain their exact behavior.
 
+    config APP_USB_PROXY
+        bool "Enable bounded USB HID proxy report/descriptor transport"
+        depends on APP_LINK_BACKCHANNEL && APP_USB_PASSTHROUGH
+        depends on APP_USB_PAD || APP_USB_HID_HOST
+        default n
+        help
+            Requires the optional physically wired 2-wire UART link. Uses
+            bounded CRC-16 validated descriptor snapshot transfer and raw HID
+            input forwarding, independently of the generic HID translator.
+            Does not impersonate VID/PID or promise unsupported multi-interface
+            vendor USB drivers. Build both chips with matching configuration.
+
     config APP_LINK_PROBE_RX
         bool "Link diagnostics: sweep candidate RX pins to find the peer"
         depends on APP_LINK_RECEIVER
