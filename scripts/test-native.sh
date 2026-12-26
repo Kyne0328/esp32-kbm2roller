@@ -117,3 +117,4 @@ python3 -m py_compile "$root/scripts/capture_xinput.py" "$root/scripts/compare_i
 python3 -m unittest discover -s "$root/tests" -p 'test_*analyzer.py' -v
 python3 -m unittest discover -s "$root/tests" -p 'test_gameplay_statistics.py' -v
 python3 -m unittest discover -s "$root/tests" -p 'test_calibrate_input.py' -v
+python3 -m unittest discover -s "$root/tests" -p 'test_input_trace.py' -v
