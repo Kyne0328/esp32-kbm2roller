@@ -1100,7 +1100,7 @@
     const bundle = {
       format: "esp32-kk-profile",
       version: 1,
-      profile: { ...state.profile, bindings: state.profile.bindings.map(b => ({ ...b })) },
+      profile: { ...state.profile, bindings: state.profile.bindings.slice() },
       actions: state.actions
         ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
       actionTiming: state.actionTiming ? { ...state.actionTiming } : null
@@ -1119,7 +1119,7 @@
     for (const [key, value] of Object.entries(state.profile)) {
       if (!(key in raw.profile)) throw Error("Missing profile field: " + key);
       if (key === "bindings") {
-        if (!raw.profile.bindings.every(b => b && typeof b === "object"))
+        if (!raw.profile.bindings.every(b => Number.isInteger(b) && b >= 0 && b <= 12))
           throw Error("Invalid controller mappings.");
       } else if (typeof raw.profile[key] !== typeof value ||
                  (typeof value === "number" && !Number.isInteger(raw.profile[key]))) {
@@ -1128,7 +1128,7 @@
     }
     const next = {
       profile: { ...raw.profile, index: state.selectedProfile,
-                 bindings: raw.profile.bindings.map(b => ({ ...b })) },
+                 bindings: raw.profile.bindings.slice() },
       actions: state.actions,
       timing: state.actionTiming,
       haveActions: false,
@@ -1168,7 +1168,7 @@
     const next = validateImportedProfile(raw);
     const epoch = state.writeEpoch;
     const before = {
-      profile: { ...state.profile, bindings: state.profile.bindings.map(b => ({ ...b })) },
+      profile: { ...state.profile, bindings: state.profile.bindings.slice() },
       actions: state.actions ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
       timing: state.actionTiming ? { ...state.actionTiming } : null
     };
