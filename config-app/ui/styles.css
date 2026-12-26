@@ -1247,3 +1247,18 @@ select {
 @media (max-width: 980px) {
   .action-timing-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+
+.profile-backup-panel { max-width: 780px; }
+.profile-backup-panel p:not(.field-hint) {
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 24px 0 15px;
+}
+.backup-actions .button { flex: 0 1 auto; }

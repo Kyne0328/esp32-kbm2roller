@@ -45,6 +45,10 @@
           <span class="nav-glyph" aria-hidden="true">⌘</span>
           <span>Mappings</span>
         </button>
+        <button class="nav-item" data-view="profiles" type="button">
+          <span class="nav-glyph" aria-hidden="true">▤</span>
+          <span>Profiles & Backup</span>
+        </button>
         <button class="nav-item" data-view="lab" type="button">
           <span class="nav-glyph" aria-hidden="true">◉</span>
           <span>Input Lab</span>
@@ -419,6 +423,28 @@
             <input id="wheel-pulse" class="range" type="range" min="1" max="150" step="1" value="30" />
           </article>
         </div>
+      </section>
+
+      <section id="view-profiles" class="view" aria-labelledby="profiles-title">
+        <div class="view-heading">
+          <div>
+            <p class="eyebrow">Configuration portability</p>
+            <h2 id="profiles-title">Profiles &amp; backup</h2>
+            <p>Export the selected profile and its supported movement-action settings as a JSON file, or import a compatible backup. Imported settings are applied live but not persisted until you save.</p>
+          </div>
+        </div>
+        <article class="panel profile-backup-panel">
+          <span class="panel-kicker">Selected tuning profile</span>
+          <h3 id="backup-profile-name">FPS</h3>
+          <p id="profile-file-status" role="status">Connect to a bridge to import or export device-backed settings.</p>
+          <div class="backup-actions">
+            <button id="export-profile-json" class="button button-secondary" type="button" disabled>Export JSON</button>
+            <button id="copy-profile-json" class="button button-secondary" type="button" disabled>Copy JSON</button>
+            <button id="import-profile-trigger" class="button button-primary" type="button" disabled>Import JSON</button>
+            <input id="import-profile-file" class="sr-only" type="file" accept=".json,application/json" aria-label="Choose a profile backup JSON file" />
+          </div>
+          <p class="field-hint">Profile imports are validated by the firmware and read back after writing. Save to device commits your changes to NVS. Imports from newer firmware may be rejected.</p>
+        </article>
       </section>
 
       <section id="view-lab" class="view" aria-labelledby="lab-title">
