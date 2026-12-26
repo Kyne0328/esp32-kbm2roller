@@ -217,10 +217,37 @@
         if (!state.actions) return;
         state.captureAction = state.captureAction === index ? null : index;
         renderActionBindings();
+        if (state.captureAction !== null)
+          list.querySelector('.action-bind[data-action-index="' + index + '"]')?.focus();
       });
       bind.append(button);
 
       if (state.captureAction === index) {
+        /* The physical input keyboard is invisible to Windows in XInput mode.
+         * This select lets users choose a key without re-enumerating USB. */
+        const picker = document.createElement("select");
+        picker.className = "action-picker";
+        picker.setAttribute("aria-label", "Choose a key for " + name);
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Choose a key…";
+        picker.append(placeholder);
+        const candidateKeys = [
+          ...Array.from({ length: 26 }, (_, i) => 0x04 + i),
+          ...Array.from({ length: 10 }, (_, i) => 0x1e + i),
+          ...Array.from({ length: 12 }, (_, i) => 0x3a + i),
+          0x28, 0x2b, 0x2d, 0x2e, 0x35, 0x4f, 0x50, 0x51, 0x52
+        ];
+        for (const code of candidateKeys.filter(validActionCode)) {
+          const option = document.createElement("option");
+          option.value = String(code);
+          option.textContent = actionLabel(code);
+          picker.append(option);
+        }
+        picker.addEventListener("change", () => {
+          if (picker.value) void updateActionBinding(index, Number(picker.value));
+        });
+        bind.append(picker);
         const options = document.createElement("div");
         options.className = "action-quickbinds";
         for (const [code, text] of [[0x80, "MOUSE4"], [0x81, "MOUSE5"], [0, "Clear"]]) {
@@ -310,6 +337,9 @@
 
     document.addEventListener("keydown", (event) => {
       if (state.captureAction === null) return;
+      /* Keep Tab navigation and keyboard activation of the fallback picker usable. */
+      if (event.key === "Tab" ||
+          event.target?.closest?.(".action-picker, .action-quickbinds")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.key === "Escape") {
