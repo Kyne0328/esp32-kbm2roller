@@ -40,6 +40,7 @@ const OTA_DATA_UUID: Uuid = Uuid::from_u128(0xf3641412_00b0_4240_ba50_05ca45bf8a
 const NATIVE_AXES_UUID: Uuid = Uuid::from_u128(0xf3641413_00b0_4240_ba50_05ca45bf8abc);
 const USB_COMPLETIONS_UUID: Uuid = Uuid::from_u128(0xf3641414_00b0_4240_ba50_05ca45bf8abc);
 const DIAGNOSTIC_TIMELINE_UUID: Uuid = Uuid::from_u128(0xf3641415_00b0_4240_ba50_05ca45bf8abc);
+const PHYSICAL_IDENTITY_UUID: Uuid = Uuid::from_u128(0xf3641416_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -64,6 +65,7 @@ struct BleConnection {
     trace_record: Option<Characteristic>,
     diagnostic_timeline: Option<Characteristic>,
     native_proxy: Option<Characteristic>,
+    physical_identity: Option<Characteristic>,
     native_axes: Option<Characteristic>,
     ota_control: Option<Characteristic>,
     ota_data: Option<Characteristic>,
@@ -376,6 +378,41 @@ fn decode_timeline_status(bytes: &[u8]) -> Result<DiagnosticTimelineStatus, Stri
         cancelled: bytes[10],
         native_ready: bytes[11] & 1 != 0,
         physical_neutral: bytes[11] & 2 != 0,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PhysicalIdentityStatus {
+    requested: bool,
+    eligible: bool,
+    active: bool,
+    proxy_active: bool,
+    interface_count: u8,
+    source_address: u8,
+    vid: u16,
+    pid: u16,
+    has_manufacturer: bool,
+    has_product: bool,
+    has_serial: bool,
+}
+
+fn decode_physical_identity(bytes: &[u8]) -> Result<PhysicalIdentityStatus, String> {
+    if bytes.len() != 12 || bytes[0] != 1 || bytes[1] & !0x0f != 0 ||
+        bytes[11] != 0 {
+        return Err("invalid physical HID identity status".to_string());
+    }
+    Ok(PhysicalIdentityStatus {
+        requested: bytes[1] & 1 != 0,
+        eligible: bytes[1] & 2 != 0,
+        active: bytes[1] & 4 != 0,
+        proxy_active: bytes[1] & 8 != 0,
+        interface_count: bytes[2],
+        source_address: bytes[3],
+        vid: u16::from_le_bytes([bytes[4], bytes[5]]),
+        pid: u16::from_le_bytes([bytes[6], bytes[7]]),
+        has_manufacturer: bytes[8] != 0,
+        has_product: bytes[9] != 0,
+        has_serial: bytes[10] != 0,
     })
 }
 
@@ -1086,6 +1123,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == NATIVE_PROXY_UUID),
+        physical_identity: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == PHYSICAL_IDENTITY_UUID),
         native_axes: peripheral
             .characteristics()
             .into_iter()
@@ -1381,6 +1422,53 @@ async fn control_diagnostic_timeline(
         .await
         .map_err(|err| format!("cannot read back diagnostic timeline state: {err}"))?;
     Ok(decode_timeline_status(&bytes)?)
+}
+
+#[tauri::command]
+async fn read_physical_identity_status(
+    state: State<'_, AppState>,
+) -> Result<Option<PhysicalIdentityStatus>, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(ch) = connection.physical_identity.as_ref() else {
+        return Ok(None);
+    };
+    let packet = connection
+        .peripheral
+        .read(ch)
+        .await
+        .map_err(|err| format!("cannot read physical HID identity: {err}"))?;
+    Ok(Some(decode_physical_identity(&packet)?))
+}
+
+#[tauri::command]
+async fn set_physical_identity(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<PhysicalIdentityStatus, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let ch = connection
+        .physical_identity
+        .as_ref()
+        .ok_or_else(|| "physical HID identity requires updated two-wire firmware".to_string())?;
+    connection
+        .peripheral
+        .write(ch, &[1, u8::from(enabled)], WriteType::WithResponse)
+        .await
+        .map_err(|err| format!("cannot choose attached device identity: {err}"))?;
+    let status = decode_physical_identity(
+        &connection.peripheral.read(ch).await
+            .map_err(|err| format!("cannot confirm physical HID identity: {err}"))?
+    )?;
+    if status.requested != enabled {
+        return Err("device did not retain requested physical HID identity".to_string());
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -2177,6 +2265,8 @@ pub fn run() {
             read_transport_diagnostics,
             read_native_proxy_status,
             set_native_proxy,
+            read_physical_identity_status,
+            set_physical_identity,
             get_diagnostic_timeline,
             control_diagnostic_timeline,
             read_ota_status,
