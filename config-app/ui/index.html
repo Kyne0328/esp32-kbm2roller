@@ -244,6 +244,58 @@
         </div>
         <p id="actions-support" class="actions-support" role="status">Connect a compatible s3pad to edit action keys.</p>
         <div id="action-bindings-list" class="action-bindings-list" aria-label="Movement action bindings"></div>
+        <article class="panel action-timing-panel">
+          <div class="panel-heading">
+            <div>
+              <span class="panel-kicker">Advanced · Device-backed</span>
+              <h3>Action timing</h3>
+              <p>Adjust each action's timings independently for the selected profile. Settings apply immediately and are saved with the profile.</p>
+            </div>
+          </div>
+          <p id="action-timing-support" class="field-hint" role="status">Requires updated firmware.</p>
+          <div class="action-timing-grid">
+            <div class="action-timing-field">
+              <label for="action-tap-pulse"><strong>Tap pulse interval</strong><small>Half-cycle between forward input edges</small></label>
+              <output id="action-tap-pulse-value" for="action-tap-pulse">—</output>
+              <input id="action-tap-pulse" class="range action-timing-input" type="range" min="2" max="100" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-tap-duration"><strong>Tap action window</strong><small>Maximum forward pulse duration</small></label>
+              <output id="action-tap-duration-value" for="action-tap-duration">—</output>
+              <input id="action-tap-duration" class="range action-timing-input" type="range" min="50" max="500" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-neo-step"><strong>Neo direction interval</strong><small>Time in each of eight directional phases</small></label>
+              <output id="action-neo-step-value" for="action-neo-step">—</output>
+              <input id="action-neo-step" class="range action-timing-input" type="range" min="5" max="250" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-bunny-period"><strong>Bunny jump interval</strong><small>Interval between jump pulses</small></label>
+              <output id="action-bunny-period-value" for="action-bunny-period">—</output>
+              <input id="action-bunny-period" class="range action-timing-input" type="range" min="40" max="500" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-bunny-down"><strong>Bunny jump press</strong><small>How long jump stays pressed</small></label>
+              <output id="action-bunny-down-value" for="action-bunny-down">—</output>
+              <input id="action-bunny-down" class="range action-timing-input" type="range" min="2" max="30" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-super-stagger"><strong>Superglide stagger</strong><small>Delay before crouch input</small></label>
+              <output id="action-super-stagger-value" for="action-super-stagger">—</output>
+              <input id="action-super-stagger" class="range action-timing-input" type="range" min="1" max="25" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-super-hold"><strong>Superglide hold</strong><small>Total jump / crouch interval</small></label>
+              <output id="action-super-hold-value" for="action-super-hold">—</output>
+              <input id="action-super-hold" class="range action-timing-input" type="range" min="30" max="120" step="1" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="action-mantle-gap"><strong>Mantle second-jump gap</strong><small>Time between the jump presses</small></label>
+              <output id="action-mantle-gap-value" for="action-mantle-gap">—</output>
+              <input id="action-mantle-gap" class="range action-timing-input" type="range" min="2" max="150" step="1" disabled />
+            </div>
+          </div>
+        </article>
         <div class="actions-footer">
           <span>Click a key to rebind it. <kbd>Esc</kbd> cancels; <kbd>Backspace</kbd> clears. For mouse buttons, use the side buttons while capturing.</span>
           <span>Changes apply immediately. <strong>Save to device</strong> keeps them after restart.</span>

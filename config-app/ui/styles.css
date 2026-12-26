@@ -1207,3 +1207,43 @@ select {
   cursor: pointer;
 }
 .action-quickbinds button:hover { background: var(--accent-dim); }
+
+/* Device-backed movement action timing */
+.action-timing-panel { margin-top: 16px; }
+.action-timing-panel .panel-heading p {
+  margin: -8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.action-timing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 28px;
+  row-gap: 24px;
+  padding-top: 18px;
+}
+.action-timing-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px 12px;
+}
+.action-timing-field label strong,
+.action-timing-field label small { display: block; }
+.action-timing-field label strong { font-size: 12px; }
+.action-timing-field label small {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.action-timing-field output {
+  font: 12px/1.3 ui-monospace, Consolas, monospace;
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+.action-timing-field .range { grid-column: 1 / -1; }
+@media (max-width: 980px) {
+  .action-timing-grid { grid-template-columns: minmax(0, 1fr); }
+}
