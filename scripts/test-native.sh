@@ -99,6 +99,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
 "$out"
 rm -f "$out"
 
+out="$root/.native-test-descriptor-gate"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
+  "$root/firmware/main/hid_descriptor_validate.c" "$root/tests/test_hid_descriptor_validate.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-hid-parser"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/hid_report_parser.c" "$root/tests/test_hid_report_parser.c" -o "$out"

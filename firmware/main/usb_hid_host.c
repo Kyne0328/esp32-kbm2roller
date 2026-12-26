@@ -14,6 +14,7 @@
 #include "usb/usb_host.h"
 
 #include "hid_report_parser.h"
+#include "hid_descriptor_validate.h"
 #include "hid_input_merge.h"
 #include "input_state.h"
 #if CONFIG_APP_LINK_SENDER
@@ -452,7 +453,13 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
 
     size_t desc_len = 0;
     uint8_t *report_desc = hid_host_get_report_descriptor(dev, &desc_len);
-    if (report_desc && desc_len &&
+    const hid_descriptor_status_t descriptor_status =
+        hid_descriptor_validate(report_desc, desc_len, 128);
+    if (report_desc && descriptor_status != HID_DESCRIPTOR_VALID) {
+        ESP_LOGW(TAG, "  report descriptor not supported: %s (%u bytes)",
+                 hid_descriptor_status_name(descriptor_status), (unsigned)desc_len);
+    }
+    if (descriptor_status == HID_DESCRIPTOR_VALID &&
         hid_report_layout_parse(report_desc, desc_len, &iface->layout)) {
         iface->parsed_layout = true;
         iface->has_keyboard |= iface->layout.keyboard_count > 0;
