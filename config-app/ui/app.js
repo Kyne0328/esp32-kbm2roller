@@ -76,6 +76,7 @@
     otaStatus: null,
     otaUploading: false,
     hydrating: false,
+    profileLoadId: 0,
     unsaved: false,
     liveWriteTimer: null,
     writeChain: Promise.resolve(),
@@ -891,57 +892,99 @@
     }, 120);
   }
 
-  async function loadProfile(index, strict = false) {
+  async function loadProfile(index, strict = false, flushPending = true) {
     if (!state.connected) {
       state.selectedProfile = index;
       updateProfileTabs();
       return;
     }
 
+    const epoch = state.writeEpoch;
+    const requestId = ++state.profileLoadId;
     try {
-      await flushLiveWrite();
+      // Only flush edits for the currently displayed profile and bridge.
+      // The initial load on a new bridge must be read-only.
+      if (flushPending) await flushLiveWrite();
+      await state.writeChain;
+      if (epoch !== state.writeEpoch || requestId !== state.profileLoadId) return;
       state.hydrating = true;
+      updateConnectionUi();
       setBusy(`Loading ${PROFILE_NAMES[index]}…`);
+
+      // Stage all reads; never pair one profile's index with another's form.
       const profile = await invoke("read_profile", { index });
+      const actions = await invoke("read_action_bindings", { index });
+      const actionTiming = await invoke("read_action_timing", { index });
+      const extraTiming = await invoke("read_action_extra_timing", { index });
+      const nativeAxes = await invoke("read_native_axes", { index });
+      if (epoch !== state.writeEpoch || requestId !== state.profileLoadId) return;
+      if (profile?.index !== index || (actions && actions.index !== index) ||
+          (actionTiming && actionTiming.index !== index) ||
+          (extraTiming && extraTiming.index !== index) ||
+          (nativeAxes && nativeAxes.index !== index))
+        throw Error("Bridge returned settings for the wrong profile.");
+
       state.profile = profile;
-      state.actions = await invoke("read_action_bindings", { index });
-      state.actionTiming = await invoke("read_action_timing", { index });
-      state.extraTiming = await invoke("read_action_extra_timing", { index });
-      state.nativeAxes = await invoke("read_native_axes", { index });
+      state.actions = actions;
+      state.actionTiming = actionTiming;
+      state.extraTiming = extraTiming;
+      state.nativeAxes = nativeAxes;
       state.captureAction = null;
       state.selectedProfile = index;
       syncProfileToForm();
       updateProfileTabs();
-      updateConnectionUi();
     } catch (error) {
       if (strict) throw error;
       showToast(errorMessage(error), true);
     } finally {
-      state.hydrating = false;
+      if (requestId === state.profileLoadId) {
+        state.hydrating = false;
+        updateConnectionUi();
+      }
     }
   }
 
   async function connectDevice(device) {
     if (state.connecting) return;
-    state.writeEpoch++;
+    const replacing = state.connected;
+    if (replacing && state.unsaved &&
+        !window.confirm("The current bridge has unsaved live settings. Switch without saving them?"))
+      return;
     state.connecting = true;
+    state.writeEpoch++;
+    state.profileLoadId++;
+    clearTimeout(state.liveWriteTimer);
+    state.liveWriteTimer = null;
+
+    // No cached values from bridge A may be applied to bridge B.
+    state.connected = false;
+    state.info = null;
+    state.profile = null;
+    state.actions = null;
+    state.actionTiming = null;
+    state.extraTiming = null;
+    state.nativeAxes = null;
+    state.captureAction = null;
+    state.unsaved = false;
     state.deviceName = device.name;
     updateConnectionUi();
     setBusy("Connecting…");
 
     try {
+      await state.writeChain; // drain any in-flight write against bridge A
+      if (replacing) await invoke("disconnect_bridge");
       const info = await invoke("connect_bridge", { id: device.id });
       state.connected = true;
       state.info = info;
-      state.selectedProfile = info.active_profile;
       state.unsaved = info.dirty;
+      await loadProfile(info.active_profile, true, false);
+      if (!state.profile) throw Error("Bridge profile could not be loaded.");
       if ($("device-dialog").open) $("device-dialog").close();
-      updateConnectionUi();
       updateInfoUi();
-      await loadProfile(info.active_profile, true);
       showToast("Bridge connected. Changes now apply live.");
     } catch (error) {
       state.writeEpoch++;
+      state.profileLoadId++;
       await invoke("disconnect_bridge").catch(() => {});
       showToast(`Could not load secure bridge settings: ${errorMessage(error)}. Pair the bridge in Windows Bluetooth settings.`, true);
       state.connected = false;
@@ -951,18 +994,23 @@
       state.actionTiming = null;
       state.extraTiming = null;
       state.nativeAxes = null;
-      updateConnectionUi();
+      state.captureAction = null;
+      state.unsaved = false;
     } finally {
       state.connecting = false;
+      state.hydrating = false;
       updateConnectionUi();
+      updateInfoUi();
     }
   }
 
   async function disconnectCurrent() {
     state.writeEpoch++;
+    state.profileLoadId++;
     clearTimeout(state.liveWriteTimer);
     state.liveWriteTimer = null;
     try {
+      await state.writeChain;
       await invoke("disconnect_bridge");
     } catch (error) {
       showToast(errorMessage(error), true);
@@ -972,8 +1020,9 @@
     state.profile = null;
     state.actions = null;
     state.timelineStatus = null;
-      state.actionTiming = null;
-      state.extraTiming = null;
+    state.actionTiming = null;
+    state.extraTiming = null;
+    state.nativeAxes = null;
     state.captureAction = null;
     state.unsaved = false;
     updateConnectionUi();
