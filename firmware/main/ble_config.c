@@ -69,6 +69,9 @@ static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
+static ble_uuid128_t s_action_timing_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x0c, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_action_keys_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0b, 0x14, 0x64, 0xf3);
@@ -685,6 +688,52 @@ static int actions_access(uint16_t conn_handle, uint16_t attr_handle,
 }
 #endif
 
+
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+/* Action timing [v1, profile, 8x uint16 LE] = 18 bytes (default ATT MTU).
+ * Firmware validates every field, keeps it live in RAM, and persists on Save. */
+static int action_timing_access(uint16_t conn_handle, uint16_t attr_handle,
+                                struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        bridge_action_timing_t timing;
+        if (bridge_action_timing_get(s_edit_profile, &timing) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        uint8_t packet[18] = {1, s_edit_profile};
+        const uint16_t values[8] = {
+            timing.tap_pulse_ms, timing.tap_duration_ms, timing.neo_step_ms,
+            timing.bunny_period_ms, timing.bunny_down_ms,
+            timing.super_stagger_ms, timing.super_hold_ms, timing.mantle_jump_gap_ms
+        };
+        for (int i = 0; i < 8; ++i) put_u16(packet + 2 + i * 2, values[i]);
+        return append_flat(ctxt->om, packet, sizeof(packet));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t packet[18];
+        const int rc = copy_write(ctxt, packet, sizeof(packet));
+        if (rc != 0) return rc;
+        if (packet[0] != 1 || packet[1] != s_edit_profile)
+            return BLE_ATT_ERR_UNLIKELY;
+        bridge_action_timing_t timing = {
+            .tap_pulse_ms = get_u16(packet + 2),
+            .tap_duration_ms = get_u16(packet + 4),
+            .neo_step_ms = get_u16(packet + 6),
+            .bunny_period_ms = get_u16(packet + 8),
+            .bunny_down_ms = get_u16(packet + 10),
+            .super_stagger_ms = get_u16(packet + 12),
+            .super_hold_ms = get_u16(packet + 14),
+            .mantle_jump_gap_ms = get_u16(packet + 16),
+        };
+        if (bridge_action_timing_set(s_edit_profile, &timing) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+#endif
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -745,6 +794,12 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
             {
                 .uuid = &s_action_keys_uuid.u,
                 .access_cb = actions_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_action_timing_uuid.u,
+                .access_cb = action_timing_access,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
                          BLE_GATT_CHR_F_WRITE_ENC,
             },

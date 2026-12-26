@@ -20,6 +20,19 @@ typedef struct {
     uint8_t bindings[BRIDGE_ACTION_COUNT]; /* HID key code, 0x80=Mouse4, 0x81=Mouse5 */
 } bridge_action_bindings_t;
 
+/* Per-profile independent movement-action timings; stored in separate NVS v1 blob.
+ * Eight little-endian u16 fields fit an 18-byte BLE characteristic. */
+typedef struct {
+    uint16_t tap_pulse_ms;
+    uint16_t tap_duration_ms;
+    uint16_t neo_step_ms;
+    uint16_t bunny_period_ms;
+    uint16_t bunny_down_ms;
+    uint16_t super_stagger_ms;
+    uint16_t super_hold_ms;
+    uint16_t mantle_jump_gap_ms;
+} bridge_action_timing_t;
+
 typedef enum {
     BRIDGE_BIND_KEY = 1,
     BRIDGE_BIND_MODIFIER = 2,
@@ -100,6 +113,11 @@ esp_err_t bridge_profiles_save(void);
 esp_err_t bridge_action_bindings_get(uint8_t index, bridge_action_bindings_t *out);
 esp_err_t bridge_action_bindings_get_active(bridge_action_bindings_t *out);
 esp_err_t bridge_action_bindings_set(uint8_t index, const bridge_action_bindings_t *bindings);
+
+/* Live per-profile native action timing; saved only by bridge_profiles_save(). */
+esp_err_t bridge_action_timing_get(uint8_t index, bridge_action_timing_t *out);
+esp_err_t bridge_action_timing_get_active(bridge_action_timing_t *out);
+esp_err_t bridge_action_timing_set(uint8_t index, const bridge_action_timing_t *timing);
 
 #ifdef __cplusplus
 }

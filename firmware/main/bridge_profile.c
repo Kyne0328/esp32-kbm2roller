@@ -23,6 +23,7 @@ static const char *TAG = "profile";
 static const char *NVS_NS = "bridge_cfg";
 static const char *NVS_PROFILES = "profiles_v8";
 static const char *NVS_ACTIONS = "action_keys_1";
+static const char *NVS_ACTION_TIMING = "action_timing_1";
 static const char *NVS_PROFILES_V7 = "profiles_v7";
 static const char *NVS_PROFILES_V6 = "profiles_v6";
 static const char *NVS_PROFILES_V5 = "profiles_v5";
@@ -134,6 +135,11 @@ typedef struct {
     bridge_action_bindings_t profiles[BRIDGE_PROFILE_COUNT];
 } action_store_t;
 static action_store_t s_actions;
+typedef struct {
+    uint8_t version;
+    bridge_action_timing_t profiles[BRIDGE_PROFILE_COUNT];
+} action_timing_store_t;
+static action_timing_store_t s_action_timings;
 static uint8_t s_active;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -193,6 +199,74 @@ esp_err_t bridge_action_bindings_set(uint8_t index, const bridge_action_bindings
         return ESP_ERR_INVALID_ARG;
     taskENTER_CRITICAL(&s_mux);
     s_actions.profiles[index] = *bindings;
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+
+
+static bridge_action_timing_t action_timing_defaults(void)
+{
+    bridge_action_timing_t t = {
+        .tap_pulse_ms = 18, .tap_duration_ms = 240,
+        .neo_step_ms = 46, .bunny_period_ms = 125, .bunny_down_ms = 24,
+        .super_stagger_ms = 8, .super_hold_ms = 48,
+        .mantle_jump_gap_ms = 12
+    };
+#if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+    t.tap_pulse_ms = CONFIG_APP_ACTION_TAP_PULSE_MS;
+    t.tap_duration_ms = CONFIG_APP_ACTION_TAP_DURATION_MS;
+    t.neo_step_ms = CONFIG_APP_ACTION_NEO_STEP_MS;
+    t.bunny_period_ms = CONFIG_APP_ACTION_BUNNY_PERIOD_MS;
+    t.bunny_down_ms = CONFIG_APP_ACTION_BUNNY_DOWN_MS;
+    t.super_stagger_ms = CONFIG_APP_ACTION_SUPER_STAGGER_MS;
+    t.super_hold_ms = CONFIG_APP_ACTION_SUPER_HOLD_MS;
+    t.mantle_jump_gap_ms = CONFIG_APP_ACTION_MANTLE_GAP_MS;
+#endif
+    return t;
+}
+static bool action_timing_valid(const bridge_action_timing_t *t)
+{
+    return t &&
+        t->tap_pulse_ms >= 2 && t->tap_pulse_ms <= 100 &&
+        t->tap_duration_ms >= 50 && t->tap_duration_ms <= 500 &&
+        t->neo_step_ms >= 5 && t->neo_step_ms <= 250 &&
+        t->bunny_period_ms >= 40 && t->bunny_period_ms <= 500 &&
+        t->bunny_down_ms >= 2 && t->bunny_down_ms <= 30 &&
+        t->bunny_down_ms < t->bunny_period_ms &&
+        t->super_stagger_ms >= 1 && t->super_stagger_ms <= 25 &&
+        t->super_hold_ms >= 30 && t->super_hold_ms <= 120 &&
+        t->super_hold_ms > t->super_stagger_ms &&
+        t->mantle_jump_gap_ms >= 2 && t->mantle_jump_gap_ms <= 150;
+}
+static bool action_timing_store_valid(const action_timing_store_t *store)
+{
+    if (!store || store->version != 1) return false;
+    for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+        if (!action_timing_valid(&store->profiles[i])) return false;
+    return true;
+}
+esp_err_t bridge_action_timing_get(uint8_t index, bridge_action_timing_t *out)
+{
+    if (!out || index >= BRIDGE_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_action_timings.profiles[index];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_timing_get_active(bridge_action_timing_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_action_timings.profiles[s_active];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_timing_set(uint8_t index, const bridge_action_timing_t *t)
+{
+    if (index >= BRIDGE_PROFILE_COUNT || !action_timing_valid(t))
+        return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    s_action_timings.profiles[index] = *t;
     taskEXIT_CRITICAL(&s_mux);
     return ESP_OK;
 }
@@ -306,8 +380,11 @@ static void load_defaults(void)
     taskENTER_CRITICAL(&s_mux);
     s_store = defaults;
     s_actions.version = 1;
-    for (uint8_t i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+    s_action_timings.version = 1;
+    for (uint8_t i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
         s_actions.profiles[i] = action_defaults();
+        s_action_timings.profiles[i] = action_timing_defaults();
+    }
     s_active = 1;
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -451,11 +528,13 @@ esp_err_t bridge_profiles_save(void)
 {
     profile_store_t snapshot;
     action_store_t action_snapshot;
+    action_timing_store_t timing_snapshot;
     uint8_t active;
 
     taskENTER_CRITICAL(&s_mux);
     snapshot = s_store;
     action_snapshot = s_actions;
+    timing_snapshot = s_action_timings;
     active = s_active;
     taskEXIT_CRITICAL(&s_mux);
 
@@ -468,6 +547,10 @@ esp_err_t bridge_profiles_save(void)
     err = nvs_set_blob(h, NVS_PROFILES, &snapshot, sizeof(snapshot));
     if (err == ESP_OK) {
         err = nvs_set_blob(h, NVS_ACTIONS, &action_snapshot, sizeof(action_snapshot));
+    }
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, NVS_ACTION_TIMING, &timing_snapshot,
+                           sizeof(timing_snapshot));
     }
     if (err == ESP_OK) {
         err = nvs_set_u8(h, "active", active);
@@ -499,6 +582,15 @@ esp_err_t bridge_profiles_init(void)
         action_size == sizeof(saved_actions) && action_store_valid(&saved_actions)) {
         taskENTER_CRITICAL(&s_mux);
         s_actions = saved_actions;
+        taskEXIT_CRITICAL(&s_mux);
+    }
+
+    action_timing_store_t saved_timings;
+    size_t timing_size = sizeof(saved_timings);
+    if (nvs_get_blob(h, NVS_ACTION_TIMING, &saved_timings, &timing_size) == ESP_OK &&
+        timing_size == sizeof(saved_timings) && action_timing_store_valid(&saved_timings)) {
+        taskENTER_CRITICAL(&s_mux);
+        s_action_timings = saved_timings;
         taskEXIT_CRITICAL(&s_mux);
     }
 
@@ -724,6 +816,7 @@ esp_err_t bridge_profile_reset(uint8_t index)
     taskENTER_CRITICAL(&s_mux);
     s_store.profiles[index] = profile;
     s_actions.profiles[index] = action_defaults();
+    s_action_timings.profiles[index] = action_timing_defaults();
     taskEXIT_CRITICAL(&s_mux);
     return ESP_OK;
 }

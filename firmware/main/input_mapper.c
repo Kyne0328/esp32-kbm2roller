@@ -374,6 +374,21 @@ static void mapper_task(void *arg)
                 if (bridge_action_bindings_get_active(&map) == ESP_OK)
                     movement_actions_set_bindings(&actions, map.enabled != 0,
                                                  map.bindings);
+                bridge_action_timing_t timing;
+                if (bridge_action_timing_get_active(&timing) == ESP_OK &&
+                    memcmp(&timing, &actions.config, sizeof(timing)) != 0) {
+                    movement_actions_config_t config = {
+                        .tap_pulse_ms = timing.tap_pulse_ms,
+                        .tap_duration_ms = timing.tap_duration_ms,
+                        .neo_step_ms = timing.neo_step_ms,
+                        .bunny_period_ms = timing.bunny_period_ms,
+                        .bunny_down_ms = timing.bunny_down_ms,
+                        .super_stagger_ms = timing.super_stagger_ms,
+                        .super_hold_ms = timing.super_hold_ms,
+                        .mantle_jump_gap_ms = timing.mantle_jump_gap_ms
+                    };
+                    movement_actions_set_config(&actions, &config);
+                }
             } else movement_actions_reset(&actions);
 #endif
             /* Consume ordered physical press/release edges before sending the
