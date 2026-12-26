@@ -602,7 +602,7 @@
             <button id="trace-export" class="button button-secondary" type="button" disabled>Export JSONL</button>
             <button id="trace-clear" class="button button-secondary" type="button" disabled>Clear capture</button>
           </div>
-          <p class="field-hint">Captures the latest 256 records, overwriting old entries and counting losses. Stop before exporting. Captured USB reports are queued, not confirmed bus-delivered; physical USB analyzer verification is a separate step.</p>
+          <p class="field-hint">Hold the configured physical confirmation button while pressing Start recording. Captures remain readable for up to two minutes on the same BLE connection. Stop then export before disconnecting. The 256-record buffer overwrites old entries; USB reports are queued, not confirmed bus-delivered.</p>
         </article>
         <article class="panel protocol-panel" aria-labelledby="transport-health-title">
           <div>

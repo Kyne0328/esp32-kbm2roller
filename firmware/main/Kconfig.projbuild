@@ -334,6 +334,17 @@ menu "HID bridge (application configuration)"
         range 0 18
         default 0
 
+    config APP_TRACE_CONFIRM_GPIO
+        int "GPIO held low to authorize native HID keypress trace capture"
+        depends on APP_USB_PAD && APP_BLE_CONFIG && APP_USB_PASSTHROUGH
+        range 0 18
+        default 0
+        help
+            The trace includes real physical key usages. To prevent nearby
+            BLE Just Works devices from silently recording keystrokes, require
+            the configured physical input pulled low to start a recording.
+            Captures are bound to one BLE connection with 120s read lifetime.
+
     config APP_USB_HID_HOST
         bool "USB host role: read a keyboard and a mouse over USB"
         depends on SOC_USB_OTG_SUPPORTED

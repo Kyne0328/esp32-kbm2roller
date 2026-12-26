@@ -18,6 +18,7 @@
 #include "input_trace.h"
 #endif
 #include "esp_app_desc.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -787,10 +788,26 @@ static int transition_diag_access(uint16_t conn_handle, uint16_t attr_handle,
  * by a stable sequence number; concurrent cursor writes are serialized by
  * the desktop command's connection mutex. */
 static uint32_t s_trace_cursor;
+static uint16_t s_trace_owner = BLE_HS_CONN_HANDLE_NONE;
+static int64_t s_trace_read_deadline_us;
+static bool trace_authorized(uint16_t handle)
+{
+    return handle == s_trace_owner &&
+           s_trace_owner != BLE_HS_CONN_HANDLE_NONE &&
+           esp_timer_get_time() <= s_trace_read_deadline_us;
+}
+static void trace_reset_session(void)
+{
+    input_trace_set_enabled(false);
+    input_trace_clear();
+    s_trace_owner = BLE_HS_CONN_HANDLE_NONE;
+    s_trace_cursor = 0;
+    s_trace_read_deadline_us = 0;
+}
 static int trace_control_access(uint16_t conn_handle, uint16_t attr_handle,
                                 struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    (void)conn_handle; (void)attr_handle; (void)arg;
+    (void)attr_handle; (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         uint8_t status[16];
         input_trace_get_status(status);
@@ -803,14 +820,30 @@ static int trace_control_access(uint16_t conn_handle, uint16_t attr_handle,
         const uint32_t value = (uint32_t)cmd[1] | ((uint32_t)cmd[2] << 8) |
                                ((uint32_t)cmd[3] << 16) | ((uint32_t)cmd[4] << 24);
         if (cmd[0] == 4) {
+            if (!trace_authorized(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
             s_trace_cursor = value;
             return 0;
         }
         if (value != 0) return BLE_ATT_ERR_UNLIKELY;
         switch (cmd[0]) {
-        case 1: input_trace_set_enabled(true); return 0;
-        case 2: input_trace_set_enabled(false); return 0;
-        case 3: input_trace_clear(); s_trace_cursor = 0; return 0;
+        case 1:
+            if (gpio_get_level(CONFIG_APP_TRACE_CONFIRM_GPIO) != 0)
+                return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+            s_trace_owner = conn_handle;
+            s_trace_read_deadline_us = esp_timer_get_time() + 120000000LL;
+            input_trace_clear();
+            input_trace_set_enabled(true);
+            return 0;
+        case 2:
+            if (!trace_authorized(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+            input_trace_set_enabled(false);
+            return 0;
+        case 3:
+            if (!trace_authorized(conn_handle) &&
+                gpio_get_level(CONFIG_APP_TRACE_CONFIRM_GPIO) != 0)
+                return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+            trace_reset_session();
+            return 0;
         default: return BLE_ATT_ERR_UNLIKELY;
         }
     }
@@ -819,8 +852,9 @@ static int trace_control_access(uint16_t conn_handle, uint16_t attr_handle,
 static int trace_record_access(uint16_t conn_handle, uint16_t attr_handle,
                                struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    (void)conn_handle; (void)attr_handle; (void)arg;
+    (void)attr_handle; (void)arg;
     if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
+    if (!trace_authorized(conn_handle)) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     uint8_t data[INPUT_TRACE_PACKET_LEN];
     if (!input_trace_get_event(s_trace_cursor, data))
         return BLE_ATT_ERR_INVALID_OFFSET;
@@ -1060,6 +1094,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             return 0;
         }
         s_conn_handle = event->connect.conn_handle;
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+        trace_reset_session();
+#endif
         s_edit_profile = bridge_profile_active_index();
         s_telemetry_subscribed = false;
         ESP_LOGI(TAG, "configuration app connected, handle=%u", s_conn_handle);
@@ -1068,6 +1105,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "configuration app disconnected, reason=%d", event->disconnect.reason);
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+        trace_reset_session();
+#endif
         s_telemetry_subscribed = false;
         start_advertising();
         return 0;
@@ -1134,6 +1174,17 @@ static void config_task(void *arg)
 
 esp_err_t ble_config_start(void)
 {
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+    const gpio_config_t trace_button = {
+        .pin_bit_mask = 1ULL << CONFIG_APP_TRACE_CONFIRM_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    const esp_err_t trace_gpio_err = gpio_config(&trace_button);
+    if (trace_gpio_err != ESP_OK) return trace_gpio_err;
+#endif
     int rc = ble_svc_gap_device_name_set(CONFIG_APP_BLE_CONFIG_DEVICE_NAME);
     if (rc != 0) {
         ESP_LOGE(TAG, "ble_svc_gap_device_name_set: rc=%d", rc);
