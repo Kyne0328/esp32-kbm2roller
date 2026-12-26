@@ -39,6 +39,7 @@ const OTA_CONTROL_UUID: Uuid = Uuid::from_u128(0xf3641411_00b0_4240_ba50_05ca45b
 const OTA_DATA_UUID: Uuid = Uuid::from_u128(0xf3641412_00b0_4240_ba50_05ca45bf8abc);
 const NATIVE_AXES_UUID: Uuid = Uuid::from_u128(0xf3641413_00b0_4240_ba50_05ca45bf8abc);
 const USB_COMPLETIONS_UUID: Uuid = Uuid::from_u128(0xf3641414_00b0_4240_ba50_05ca45bf8abc);
+const DIAGNOSTIC_TIMELINE_UUID: Uuid = Uuid::from_u128(0xf3641415_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -61,6 +62,7 @@ struct BleConnection {
     usb_completions: Option<Characteristic>,
     trace_control: Option<Characteristic>,
     trace_record: Option<Characteristic>,
+    diagnostic_timeline: Option<Characteristic>,
     native_proxy: Option<Characteristic>,
     native_axes: Option<Characteristic>,
     ota_control: Option<Characteristic>,
@@ -352,6 +354,32 @@ fn decode_native_transition_diagnostics(
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct DiagnosticTimelineStatus {
+    mode: u8,
+    count: u16,
+    cursor: u16,
+    duration_ms: u32,
+    cancelled: u8,
+    native_ready: bool,
+    physical_neutral: bool,
+}
+
+fn decode_timeline_status(bytes: &[u8]) -> Result<DiagnosticTimelineStatus, String> {
+    if bytes.len() != 12 || bytes[0] != 1 || bytes[1] > 3 || bytes[11] & !3 != 0 {
+        return Err("invalid diagnostic timeline status packet".to_string());
+    }
+    Ok(DiagnosticTimelineStatus {
+        mode: bytes[1],
+        count: u16::from_le_bytes([bytes[2], bytes[3]]),
+        cursor: u16::from_le_bytes([bytes[4], bytes[5]]),
+        duration_ms: u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]),
+        cancelled: bytes[10],
+        native_ready: bytes[11] & 1 != 0,
+        physical_neutral: bytes[11] & 2 != 0,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct NativeProxyStatus {
     requested: bool,
     available: bool,
@@ -360,6 +388,8 @@ struct NativeProxyStatus {
     interface_number: u8,
     descriptor_length: u16,
     dropped_reports: u32,
+    interface_count: u8,
+    interface_capacity: u8,
 }
 fn decode_native_proxy_status(bytes: &[u8]) -> Result<NativeProxyStatus, String> {
     if bytes.len() != 12 || bytes[0] != 1 || bytes[1] & !7 != 0 {
@@ -373,6 +403,8 @@ fn decode_native_proxy_status(bytes: &[u8]) -> Result<NativeProxyStatus, String>
         interface_number: bytes[3],
         descriptor_length: u16::from_le_bytes([bytes[4], bytes[5]]),
         dropped_reports: u32::from_le_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]),
+        interface_count: if bytes[10] > 0 { bytes[10] } else { u8::from(bytes[1] & 2 != 0) },
+        interface_capacity: if bytes[11] > 0 { bytes[11] } else { 1 },
     })
 }
 
@@ -1042,6 +1074,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == TRACE_RECORD_UUID),
+        diagnostic_timeline: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == DIAGNOSTIC_TIMELINE_UUID),
         native_proxy: peripheral
             .characteristics()
             .into_iter()
@@ -1293,6 +1329,54 @@ async fn abort_ota_update(
     ota_command(conn, 7, &[], target.unwrap_or(0)).await?;
     ota_command(conn, 5, &[], target.unwrap_or(0)).await?;
     read_ota_from(conn).await
+}
+
+#[tauri::command]
+async fn get_diagnostic_timeline(
+    state: State<'_, AppState>,
+) -> Result<Option<DiagnosticTimelineStatus>, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(ch) = connection.diagnostic_timeline.as_ref() else {
+        return Ok(None);
+    };
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
+        .map_err(|err| format!("cannot read diagnostic timeline state: {err}"))?;
+    Ok(Some(decode_timeline_status(&bytes)?))
+}
+
+#[tauri::command]
+async fn control_diagnostic_timeline(
+    command: u8,
+    state: State<'_, AppState>,
+) -> Result<DiagnosticTimelineStatus, String> {
+    if !(1..=5).contains(&command) {
+        return Err("invalid timeline control command".to_string());
+    }
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let ch = connection
+        .diagnostic_timeline
+        .as_ref()
+        .ok_or_else(|| "update the pad firmware for diagnostic timeline controls".to_string())?;
+    connection
+        .peripheral
+        .write(ch, &[1, command], WriteType::WithResponse)
+        .await
+        .map_err(|err| format!("could not control diagnostic timeline: {err}"))?;
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
+        .map_err(|err| format!("cannot read back diagnostic timeline state: {err}"))?;
+    Ok(decode_timeline_status(&bytes)?)
 }
 
 #[tauri::command]
@@ -2089,6 +2173,8 @@ pub fn run() {
             read_transport_diagnostics,
             read_native_proxy_status,
             set_native_proxy,
+            get_diagnostic_timeline,
+            control_diagnostic_timeline,
             read_ota_status,
             upload_ota_image,
             abort_ota_update,
