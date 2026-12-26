@@ -536,9 +536,14 @@ fn decode_usb_completions(packet: &[u8]) -> Result<UsbCompletionDiagnostics, Str
     if packet.len() != 20 || packet[0] != 1 || packet[1] & !3 != 0 {
         return Err("unsupported USB completion diagnostics packet".to_string());
     }
-    let word = |pos: usize| u32::from_le_bytes([
-        packet[pos], packet[pos + 1], packet[pos + 2], packet[pos + 3],
-    ]);
+    let word = |pos: usize| {
+        u32::from_le_bytes([
+            packet[pos],
+            packet[pos + 1],
+            packet[pos + 2],
+            packet[pos + 3],
+        ])
+    };
     Ok(UsbCompletionDiagnostics {
         completed: word(4),
         failed: word(8),
