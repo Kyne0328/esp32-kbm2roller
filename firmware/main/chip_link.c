@@ -1062,6 +1062,10 @@ static void mark_valid_frame(uint8_t seq)
 #if !CONFIG_APP_LINK_PROBE_RX
     if (s_have_rx_seq && seq != s_expected_rx_seq) {
         s_seq_gap_events++;
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_USB_PAD
+        /* A missing sequenced UART frame may be a key/button release. */
+        if (usb_pad_proxy_active()) usb_pad_proxy_request(false);
+#endif
     }
     s_have_rx_seq = true;
     s_expected_rx_seq = (uint8_t)(seq + 1);
@@ -1386,6 +1390,10 @@ static void receiver_task(void *arg)
                     handle_frame(seq, type, payload, len);
                 } else {
                     s_crc_errors++;
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_USB_PAD
+                    /* Corrupted raw reports cannot be safely replayed later. */
+                    if (usb_pad_proxy_active()) usb_pad_proxy_request(false);
+#endif
                 }
                 state = WAIT_S0;
                 break;
