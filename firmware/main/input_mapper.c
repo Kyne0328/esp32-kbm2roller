@@ -357,8 +357,14 @@ static void mapper_task(void *arg)
             ble_config_set_telemetry(&telemetry);
 #endif
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
-            if (usb_pad_is_ready()) movement_actions_step(&actions, &in, now);
-            else movement_actions_reset(&actions);
+            if (usb_pad_is_ready()) {
+                bridge_action_bindings_t map;
+                if (bridge_action_bindings_get_active(&map) == ESP_OK) {
+                    movement_actions_set_bindings(&actions, map.enabled != 0,
+                                                 map.bindings);
+                    movement_actions_step(&actions, &in, now);
+                }
+            } else movement_actions_reset(&actions);
 #endif
             IO_PASSTHROUGH_SEND(&in);
             continue;

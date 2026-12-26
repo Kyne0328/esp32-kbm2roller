@@ -69,6 +69,10 @@ static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
+static ble_uuid128_t s_action_keys_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x0b, 0x14, 0x64, 0xf3);
+
 enum {
     CTRL_SELECT_EDIT = 0x01,
     CTRL_ACTIVATE = 0x02,
@@ -649,6 +653,38 @@ static int host_diag_access(uint16_t conn_handle, uint16_t attr_handle,
     return append_flat(ctxt->om, data, sizeof(data));
 }
 
+
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+/* Optional BLE characteristic v1: [schema=1, profile, enabled, five bindings].
+ * Writes require an encrypted BLE link like the existing profile controls. */
+static int actions_access(uint16_t conn_handle, uint16_t attr_handle,
+                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        bridge_action_bindings_t actions;
+        if (bridge_action_bindings_get(s_edit_profile, &actions) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        uint8_t data[8] = {1, s_edit_profile, actions.enabled};
+        memcpy(data + 3, actions.bindings, BRIDGE_ACTION_COUNT);
+        return append_flat(ctxt->om, data, sizeof(data));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t data[8];
+        const int rc = copy_write(ctxt, data, sizeof(data));
+        if (rc != 0) return rc;
+        if (data[0] != 1 || data[1] != s_edit_profile) return BLE_ATT_ERR_UNLIKELY;
+        bridge_action_bindings_t actions = {.enabled = data[2]};
+        memcpy(actions.bindings, data + 3, BRIDGE_ACTION_COUNT);
+        if (bridge_action_bindings_set(s_edit_profile, &actions) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+#endif
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -705,6 +741,14 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = host_diag_access,
                 .flags = BLE_GATT_CHR_F_READ,
             },
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+            {
+                .uuid = &s_action_keys_uuid.u,
+                .access_cb = actions_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
+#endif
             {0},
         },
     },

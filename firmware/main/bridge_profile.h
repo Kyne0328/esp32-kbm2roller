@@ -12,6 +12,13 @@ extern "C" {
 #define BRIDGE_PROFILE_COUNT 3
 #define BRIDGE_BINDING_COUNT 14
 #define BRIDGE_PROFILE_VERSION 8
+#define BRIDGE_ACTION_COUNT 5
+
+/* Per-profile native-mode action controls, stored separately from profile v8. */
+typedef struct {
+    uint8_t enabled;   /* 0=off, 1=on */
+    uint8_t bindings[BRIDGE_ACTION_COUNT]; /* HID key code, 0x80=Mouse4, 0x81=Mouse5 */
+} bridge_action_bindings_t;
 
 typedef enum {
     BRIDGE_BIND_KEY = 1,
@@ -88,6 +95,11 @@ esp_err_t bridge_profile_cycle(void);
 
 /* Persist all profile values and the selected profile to NVS. */
 esp_err_t bridge_profiles_save(void);
+
+/* Per-profile binding updates are live; Save to device persists them to NVS. */
+esp_err_t bridge_action_bindings_get(uint8_t index, bridge_action_bindings_t *out);
+esp_err_t bridge_action_bindings_get_active(bridge_action_bindings_t *out);
+esp_err_t bridge_action_bindings_set(uint8_t index, const bridge_action_bindings_t *bindings);
 
 #ifdef __cplusplus
 }

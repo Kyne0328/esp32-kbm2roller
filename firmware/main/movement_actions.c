@@ -6,7 +6,7 @@
 enum {
     KEY_A = 0x04, KEY_D = 0x07, KEY_E = 0x08, KEY_S = 0x16,
     KEY_W = 0x1A, KEY_SPACE = 0x2C, KEY_ESCAPE = 0x29,
-    KEY_F6 = 0x3F, KEY_F10 = 0x43,
+    KEY_F6 = 0x3F,
     MOD_LEFT_CTRL = 0x01
 };
 #define MASK_TAP    (1u << 0)
@@ -48,6 +48,8 @@ void movement_actions_init(movement_actions_t *engine)
 {
     if (!engine) return;
     memset(engine, 0, sizeof(*engine));
+    engine->enabled = true;
+    for (unsigned i = 0; i < 5; ++i) engine->bindings[i] = KEY_F6 + i;
     engine->config = (movement_actions_config_t) {
         .tap_pulse_ms = 18, .tap_duration_ms = 240,
         .neo_step_ms = 46, .bunny_period_ms = 125, .bunny_down_ms = 24,
@@ -81,21 +83,42 @@ static void activate(movement_actions_t *engine, movement_action_kind_t kind,
     engine->started_us = now_us;
     ++engine->activations[kind - 1];
 }
-static uint8_t trigger_mask(const hid_input_state_t *in)
+
+void movement_actions_set_bindings(movement_actions_t *engine, bool enabled,
+                                   const uint8_t bindings[5])
 {
+    if (!engine || !bindings) return;
+    if (engine->enabled == enabled &&
+        memcmp(engine->bindings, bindings, sizeof(engine->bindings)) == 0) return;
+    /* A live edit cannot leave a previous action held or synthesize a release. */
+    movement_actions_reset(engine);
+    engine->enabled = enabled;
+    memcpy(engine->bindings, bindings, sizeof(engine->bindings));
+}
+static uint8_t trigger_mask(const movement_actions_t *engine,
+                            const hid_input_state_t *in)
+{
+    if (!engine->enabled) return 0;
     uint8_t mask = 0;
-    for (unsigned i = 0; i < HID_KEYS_MAX; ++i) {
-        const uint8_t k = in->keys[i];
-        if (k >= KEY_F6 && k <= KEY_F10)
-            mask |= (uint8_t)(1u << (k - KEY_F6));
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t binding = engine->bindings[i];
+        if (binding && binding < 0x80 && has_key(in, binding)) mask |= (uint8_t)(1u << i);
+        if (binding == 0x80 && (in->mouse_buttons & 0x08)) mask |= (uint8_t)(1u << i);
+        if (binding == 0x81 && (in->mouse_buttons & 0x10)) mask |= (uint8_t)(1u << i);
     }
     return mask;
 }
-static void consume_hotkeys(hid_input_state_t *out)
+static void consume_triggers(const movement_actions_t *engine, hid_input_state_t *out)
 {
-    for (unsigned i = 0; i < HID_KEYS_MAX; ++i)
-        if (out->keys[i] >= KEY_F6 && out->keys[i] <= KEY_F10)
-            out->keys[i] = 0;
+    if (!engine->enabled) return;
+    for (unsigned i = 0; i < 5; ++i) {
+        const uint8_t binding = engine->bindings[i];
+        if (!binding) continue;
+        if (binding == 0x80) { out->mouse_buttons &= (uint8_t)~0x08u; continue; }
+        if (binding == 0x81) { out->mouse_buttons &= (uint8_t)~0x10u; continue; }
+        for (unsigned k = 0; k < HID_KEYS_MAX; ++k)
+            if (out->keys[k] == binding) out->keys[k] = 0;
+    }
 }
 static bool is_held_action(movement_action_kind_t kind)
 {
@@ -107,13 +130,13 @@ void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
                            int64_t now_us)
 {
     if (!engine || !out) return;
-    const uint8_t mask = trigger_mask(out);
+    const uint8_t mask = trigger_mask(engine, out);
     const uint8_t rising = mask & (uint8_t)~engine->previous_mask;
     const bool escape = has_key(out, KEY_ESCAPE);
-    consume_hotkeys(out);
+    consume_triggers(engine, out);
     engine->previous_mask = mask;
 
-    if (!out->keyboard_connected || escape ||
+    if ((!out->keyboard_connected && !out->mouse_connected) || escape ||
         (mask && (mask & (uint8_t)(mask - 1)))) {
         deactivate(engine); /* Escape and simultaneous triggers fail closed. */
         return;
@@ -147,8 +170,7 @@ void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
          * Never hide a physically held W to manufacture a release. */
         if (t >= engine->config.tap_duration_ms) {
             deactivate(engine);
-        } else if ((has_key(out, KEY_A) || has_key(out, KEY_D)) &&
-                   !has_key(out, KEY_W) &&
+        } else if (!has_key(out, KEY_W) &&
                    (t / engine->config.tap_pulse_ms) % 2 == 0) {
             append_key(out, KEY_W);
         }

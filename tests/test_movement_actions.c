@@ -126,6 +126,40 @@ int main(void)
     assert(has(&o, A) && has(&o, D) && has(&o, S) && has(&o, E));
     assert(!has(&o, F8) && has(&o, SPACE));
 
+
+    /* Single button tap: A/D is no longer a prerequisite. */
+    movement_actions_init(&e);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F6}};
+    o = step(&e, p, 0);
+    assert(has(&o, W) && !has(&o, F6));
+    o = step(&e, p, 20);
+    assert(!has(&o, W));
+
+    /* Rebind Tap to C; F6 becomes ordinary physical input again. */
+    movement_actions_init(&e);
+    uint8_t bindings[5] = {0x06, F7, F8, F9, F10};
+    movement_actions_set_bindings(&e, true, bindings);
+    p = (hid_input_state_t){.keyboard_connected = true, .keys = {F6}};
+    o = step(&e, p, 0);
+    assert(!has(&o, W) && has(&o, F6));
+    p.keys[0] = 0x06;
+    o = step(&e, p, 10);
+    assert(has(&o, W) && !has(&o, 0x06));
+    movement_actions_set_bindings(&e, false, bindings);
+    o = step(&e, p, 11);
+    assert(has(&o, 0x06) && !has(&o, W));
+
+    /* Side-button activation consumes only its own physical mouse bit. */
+    movement_actions_init(&e);
+    bindings[0] = 0x80; /* Mouse 4 */
+    movement_actions_set_bindings(&e, true, bindings);
+    p = (hid_input_state_t){.keyboard_connected = true, .mouse_connected = true,
+                            .mouse_buttons = 0x09}; /* Mouse 1 + Mouse 4 */
+    o = step(&e, p, 100);
+    assert(has(&o, W) && o.mouse_buttons == 0x01);
+    p.mouse_buttons = 0x01;
+    o = step(&e, p, 120);
+    assert(!has(&o, W) && o.mouse_buttons == 0x01);
     puts("native movement action tests passed");
     return 0;
 }

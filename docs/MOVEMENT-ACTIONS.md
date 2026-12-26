@@ -12,7 +12,7 @@ forwarded. The action hotkeys are consumed in native mode.
 
 | Physical activation | Action | Firmware behavior |
 |---|---|---|
-| Hold F6 + physical A or D | Tap Strafe | Repeated W make/break pulses for up to 240 ms; turn the mouse yourself. Must release physical W to produce distinct edges. |
+| Hold F6 (default) | Tap Strafe | Repeated W make/break pulses for up to 240 ms; turn the mouse yourself. No A/D requirement. A physically held W still takes precedence. |
 | Hold F7 | Neo Strafe | Cycles eight directional keyboard phases W / WD / D / DS / S / SA / A / AW. Pauses the synthetic direction if physical WASD is held. Does not rotate camera. |
 | Hold F8 | Bunny Hop | Pulses Space while held; repeated physical jump input remains owned by the user. No ground-contact sensor exists. |
 | Tap F9 | Superglide | One-shot jump followed by Left Ctrl after a configured delay; activate manually near the end of a mantle. |
@@ -42,3 +42,16 @@ trajectory previews with device-level movement output.
 
 Host-side regression test: `bash scripts/test-native.sh`.
 Run a firmware build and real hardware/Windows tests before relying on it.
+
+## One-button controls in the Windows app
+
+Open **Actions** in the configuration app. Click a binding and press one key, or
+use Mouse 4 / Mouse 5; the key is consumed only while native-HID actions are
+enabled. Each of the Raw, FPS, and Precision profiles has its own action binds.
+Assignments apply over an encrypted BLE link immediately and are persisted by
+**Save to device**. Escape cancels key capture; Backspace unbinds an action.
+Duplicate bindings, movement keys W/A/S/D, Space, and Escape are rejected.
+
+Older firmware has no Actions characteristic: the UI will indicate that an
+update is required rather than pretending edits were saved. Default keys remain
+F6 through F10. The action engine does not run in the XInput output identity.

@@ -22,6 +22,7 @@
 static const char *TAG = "profile";
 static const char *NVS_NS = "bridge_cfg";
 static const char *NVS_PROFILES = "profiles_v8";
+static const char *NVS_ACTIONS = "action_keys_1";
 static const char *NVS_PROFILES_V7 = "profiles_v7";
 static const char *NVS_PROFILES_V6 = "profiles_v6";
 static const char *NVS_PROFILES_V5 = "profiles_v5";
@@ -128,8 +129,73 @@ _Static_assert(offsetof(bridge_profile_t, wasd_normal_min_percent) >=
                "v5 profile size must fit before radial variation fields");
 
 static profile_store_t s_store;
+typedef struct {
+    uint8_t version;
+    bridge_action_bindings_t profiles[BRIDGE_PROFILE_COUNT];
+} action_store_t;
+static action_store_t s_actions;
 static uint8_t s_active;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+
+
+static bridge_action_bindings_t action_defaults(void)
+{
+    return (bridge_action_bindings_t){
+        .enabled = 1,
+        .bindings = {0x3F, 0x40, 0x41, 0x42, 0x43} /* F6-F10 */
+    };
+}
+static bool action_binding_valid(uint8_t key)
+{
+    if (key == 0 || key == 0x80 || key == 0x81) return true;
+    /* Skip WASD, Space and Escape: reserved for physical motion and cancel. */
+    if (key == 0x04 || key == 0x07 || key == 0x16 ||
+        key == 0x1A || key == 0x29 || key == 0x2C) return false;
+    return key >= 0x04 && key <= 0x52;
+}
+static bool action_map_valid(const bridge_action_bindings_t *map)
+{
+    if (!map || map->enabled > 1) return false;
+    for (unsigned i = 0; i < BRIDGE_ACTION_COUNT; ++i) {
+        if (!action_binding_valid(map->bindings[i])) return false;
+        if (!map->bindings[i]) continue;
+        for (unsigned j = 0; j < i; ++j)
+            if (map->bindings[i] == map->bindings[j]) return false;
+    }
+    return true;
+}
+static bool action_store_valid(const action_store_t *store)
+{
+    if (!store || store->version != 1) return false;
+    for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+        if (!action_map_valid(&store->profiles[i])) return false;
+    return true;
+}
+esp_err_t bridge_action_bindings_get(uint8_t index, bridge_action_bindings_t *out)
+{
+    if (!out || index >= BRIDGE_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_actions.profiles[index];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_bindings_get_active(bridge_action_bindings_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_actions.profiles[s_active];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_bindings_set(uint8_t index, const bridge_action_bindings_t *bindings)
+{
+    if (index >= BRIDGE_PROFILE_COUNT || !action_map_valid(bindings))
+        return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    s_actions.profiles[index] = *bindings;
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
 
 #define BIND(kind_, code_, btn_) { .kind=(kind_), .code=(code_), .target_button=(btn_) }
 
@@ -239,6 +305,9 @@ static void load_defaults(void)
 
     taskENTER_CRITICAL(&s_mux);
     s_store = defaults;
+    s_actions.version = 1;
+    for (uint8_t i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+        s_actions.profiles[i] = action_defaults();
     s_active = 1;
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -381,10 +450,12 @@ static esp_err_t save_active_index(uint8_t active)
 esp_err_t bridge_profiles_save(void)
 {
     profile_store_t snapshot;
+    action_store_t action_snapshot;
     uint8_t active;
 
     taskENTER_CRITICAL(&s_mux);
     snapshot = s_store;
+    action_snapshot = s_actions;
     active = s_active;
     taskEXIT_CRITICAL(&s_mux);
 
@@ -395,6 +466,9 @@ esp_err_t bridge_profiles_save(void)
     }
 
     err = nvs_set_blob(h, NVS_PROFILES, &snapshot, sizeof(snapshot));
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, NVS_ACTIONS, &action_snapshot, sizeof(action_snapshot));
+    }
     if (err == ESP_OK) {
         err = nvs_set_u8(h, "active", active);
     }
@@ -417,6 +491,15 @@ esp_err_t bridge_profiles_init(void)
     }
     if (err != ESP_OK) {
         return err;
+    }
+
+    action_store_t saved_actions;
+    size_t action_size = sizeof(saved_actions);
+    if (nvs_get_blob(h, NVS_ACTIONS, &saved_actions, &action_size) == ESP_OK &&
+        action_size == sizeof(saved_actions) && action_store_valid(&saved_actions)) {
+        taskENTER_CRITICAL(&s_mux);
+        s_actions = saved_actions;
+        taskEXIT_CRITICAL(&s_mux);
     }
 
     profile_store_t candidate;
@@ -640,6 +723,7 @@ esp_err_t bridge_profile_reset(uint8_t index)
     bridge_profile_t profile = make_default_profile(index);
     taskENTER_CRITICAL(&s_mux);
     s_store.profiles[index] = profile;
+    s_actions.profiles[index] = action_defaults();
     taskEXIT_CRITICAL(&s_mux);
     return ESP_OK;
 }

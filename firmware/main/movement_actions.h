@@ -26,6 +26,10 @@ typedef struct {
 
 typedef struct {
     movement_actions_config_t config;
+    /* Each action has a single, remappable HID key or mouse-side-button trigger.
+     * 0 disables an action; 0x80=Mouse 4, 0x81=Mouse 5. */
+    uint8_t bindings[5];
+    bool enabled;
     movement_action_kind_t active;
     int64_t started_us;
     uint8_t previous_mask;
@@ -34,10 +38,12 @@ typedef struct {
 
 void movement_actions_init(movement_actions_t *engine);
 void movement_actions_reset(movement_actions_t *engine);
+void movement_actions_set_bindings(movement_actions_t *engine, bool enabled,
+                                   const uint8_t bindings[5]);
 void movement_actions_set_config(movement_actions_t *engine,
                                  const movement_actions_config_t *config);
 /* out is an owned copy from input_state_take; never modify the physical source state.
- * F6=Tap, F7=Neo, F8=Bunny, F9=Superglide, F10=Mantle; Escape cancels.
- * All action hotkeys are consumed in native mode. */
+ * Defaults: F6=Tap, F7=Neo, F8=Bunny, F9=Superglide, F10=Mantle.
+ * Bindings are per-profile and can be edited over BLE. Escape cancels. */
 void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
                            int64_t now_us);
