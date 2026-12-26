@@ -471,6 +471,10 @@ static void cyclone_hid_service(const gamepad_state_t *state)
 
 #if CONFIG_APP_USB_PASSTHROUGH
 static const uint8_t *passthrough_report_descriptor(void);
+#if CONFIG_APP_USB_PROXY
+static uint16_t proxy_get_cached_input(uint8_t report_id, uint8_t *buffer,
+                                       uint16_t requested);
+#endif
 #endif
 
 /* TinyUSB HID callbacks serve Cyclone interface 1 in gamepad mode and passthrough HID otherwise. */
@@ -487,6 +491,11 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
                                uint8_t *buffer, uint16_t reqlen)
 {
     (void)instance;
+#if CONFIG_APP_USB_PROXY
+    if (s_descriptor_passthrough && usb_pad_proxy_active() &&
+        type == HID_REPORT_TYPE_INPUT)
+        return proxy_get_cached_input(report_id, buffer, reqlen);
+#endif
     (void)report_id;
     (void)type;
     (void)buffer;
@@ -653,6 +662,49 @@ static uint16_t s_proxy_pending_len;
 static uint8_t s_proxy_pending_addr, s_proxy_pending_iface;
 static portMUX_TYPE s_proxy_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t s_proxy_dropped;
+typedef struct {
+    uint8_t report_id;
+    uint8_t size;
+    uint8_t payload[64];
+    bool present;
+} proxy_input_cache_t;
+static proxy_input_cache_t s_proxy_input_cache[8];
+static uint8_t s_proxy_input_cache_cursor;
+static portMUX_TYPE s_proxy_cache_lock = portMUX_INITIALIZER_UNLOCKED;
+static void proxy_cache_input(uint8_t id, const uint8_t *payload, uint8_t length)
+{
+    if (!payload || length > 64) return;
+    taskENTER_CRITICAL(&s_proxy_cache_lock);
+    proxy_input_cache_t *entry = NULL;
+    for (int i = 0; i < 8; ++i)
+        if (s_proxy_input_cache[i].present &&
+            s_proxy_input_cache[i].report_id == id) {
+            entry = &s_proxy_input_cache[i]; break;
+        }
+    if (!entry) entry = &s_proxy_input_cache[s_proxy_input_cache_cursor++ % 8];
+    entry->present = true;
+    entry->report_id = id;
+    entry->size = length;
+    memcpy(entry->payload, payload, length);
+    taskEXIT_CRITICAL(&s_proxy_cache_lock);
+}
+static uint16_t proxy_get_cached_input(uint8_t report_id, uint8_t *buffer,
+                                       uint16_t requested)
+{
+    if (!buffer || !requested) return 0;
+    uint16_t size = 0;
+    taskENTER_CRITICAL(&s_proxy_cache_lock);
+    for (int i = 0; i < 8; ++i) {
+        const proxy_input_cache_t *entry = &s_proxy_input_cache[i];
+        if (!entry->present || entry->report_id != report_id) continue;
+        size = entry->size < requested ? entry->size : requested;
+        memcpy(buffer, entry->payload, size);
+        break;
+    }
+    taskEXIT_CRITICAL(&s_proxy_cache_lock);
+    return size;
+}
+
 static uint8_t s_proxy_configuration[] = {
     TUD_CONFIG_DESCRIPTOR(1,1,0,TUD_CONFIG_DESC_LEN+TUD_HID_DESC_LEN,
                           TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP,100),
@@ -756,6 +808,7 @@ static void proxy_flush_one(void)
     }
     const uint8_t offset = s_proxy_ids ? 1 : 0;
     if (tud_hid_n_report(0, report_id, next.bytes + offset, next.length - offset)) {
+        proxy_cache_input(report_id, next.bytes + offset, next.length - offset);
         (void)xQueueReceive(s_proxy_reports, &next, 0);
         ++s_usb_reports_queued;
     } else ++s_usb_reports_busy;
@@ -782,6 +835,10 @@ static void proxy_install_pending(void)
         s_proxy_configuration[TUD_CONFIG_DESC_LEN+7] = (uint8_t)s_proxy_report_length;
         s_proxy_configuration[TUD_CONFIG_DESC_LEN+8] = (uint8_t)(s_proxy_report_length >> 8);
         if (s_proxy_reports) xQueueReset(s_proxy_reports);
+        taskENTER_CRITICAL(&s_proxy_cache_lock);
+        memset(s_proxy_input_cache, 0, sizeof(s_proxy_input_cache));
+        s_proxy_input_cache_cursor = 0;
+        taskEXIT_CRITICAL(&s_proxy_cache_lock);
     }
 }
 #endif

@@ -51,3 +51,9 @@ The optional `s3padota2` ↔ `s3inputota` pair sends OTA commands as reverse UAR
 The generic one-interface HID proxy now forwards standard HID Output and Feature SET_REPORT data (up to 64 bytes) from TinyUSB callbacks to the selected physical source through bounded reverse UART fragments. The input-host firmware reassembles them and uses the HID host class Set_Report API from a separate worker task; TinyUSB callbacks do not wait for control requests. The source address, interface, transaction token, report ID, type and fragment offset must match. Missing fragments are discarded rather than applied to the wrong peripheral.
 
 The Windows HID GET_REPORT control path still requires a future asynchronous USB-control class driver for transparent vendor-feature parity; TinyUSB's standard synchronous callback cannot simply block waiting on inter-chip UART. Thus the proxy supports standard HID report maps with bounded input and output, but does not guarantee arbitrary vendor USB driver compatibility.
+
+## Standard HID GET_REPORT (Input) cache
+
+The native HID proxy retains a bounded cache of the eight most recently used physical Input report IDs that have been successfully queued to TinyUSB. Standard synchronous Windows HID GET_REPORT(Input) requests can return the latest cached report immediately. An unknown report ID or non-Input request is rejected rather than fabricating a value. The cache is cleared when the physical descriptor changes or detaches.
+
+Feature GET_REPORT remains unsupported: forwarding a synchronous control request to the physically connected peripheral would require a redesigned asynchronous USB control transfer path; responding with a stale or fabricated vendor feature report is unsafe. Thus the proxy is a functional **single standard HID interface** backend but is **not** arbitrary transparent peripheral emulation.
