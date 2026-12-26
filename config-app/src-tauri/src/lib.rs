@@ -37,6 +37,7 @@ const TRACE_RECORD_UUID: Uuid = Uuid::from_u128(0xf364140f_00b0_4240_ba50_05ca45
 const NATIVE_PROXY_UUID: Uuid = Uuid::from_u128(0xf3641410_00b0_4240_ba50_05ca45bf8abc);
 const OTA_CONTROL_UUID: Uuid = Uuid::from_u128(0xf3641411_00b0_4240_ba50_05ca45bf8abc);
 const OTA_DATA_UUID: Uuid = Uuid::from_u128(0xf3641412_00b0_4240_ba50_05ca45bf8abc);
+const NATIVE_AXES_UUID: Uuid = Uuid::from_u128(0xf3641413_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -59,6 +60,7 @@ struct BleConnection {
     trace_control: Option<Characteristic>,
     trace_record: Option<Characteristic>,
     native_proxy: Option<Characteristic>,
+    native_axes: Option<Characteristic>,
     ota_control: Option<Characteristic>,
     ota_data: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
@@ -183,6 +185,38 @@ fn decode_action_bindings(data: &[u8]) -> Result<ActionBindings, String> {
     };
     encode_action_bindings(&actions)?;
     Ok(actions)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct NativeAxisScale {
+    index: u8,
+    x_percent: u16,
+    y_percent: u16,
+}
+
+fn encode_native_axes(scale: &NativeAxisScale) -> Result<[u8; 6], String> {
+    if scale.index >= 3 ||
+        !(25..=400).contains(&scale.x_percent) ||
+        !(25..=400).contains(&scale.y_percent) {
+        return Err("native HID mouse scale must be 25-400%".to_string());
+    }
+    let mut packet = [1, scale.index, 0, 0, 0, 0];
+    packet[2..4].copy_from_slice(&scale.x_percent.to_le_bytes());
+    packet[4..6].copy_from_slice(&scale.y_percent.to_le_bytes());
+    Ok(packet)
+}
+
+fn decode_native_axes(packet: &[u8]) -> Result<NativeAxisScale, String> {
+    if packet.len() != 6 || packet[0] != 1 {
+        return Err("unsupported native HID axis scale packet".to_string());
+    }
+    let scale = NativeAxisScale {
+        index: packet[1],
+        x_percent: u16::from_le_bytes([packet[2], packet[3]]),
+        y_percent: u16::from_le_bytes([packet[4], packet[5]]),
+    };
+    encode_native_axes(&scale)?;
+    Ok(scale)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -975,6 +1009,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == NATIVE_PROXY_UUID),
+        native_axes: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == NATIVE_AXES_UUID),
         ota_control: peripheral
             .characteristics()
             .into_iter()
@@ -1819,6 +1857,62 @@ async fn write_action_timing(
 }
 
 #[tauri::command]
+async fn read_native_axes(
+    index: u8,
+    state: State<'_, AppState>,
+) -> Result<Option<NativeAxisScale>, String> {
+    if index >= 3 {
+        return Err("profile index is out of range".to_string());
+    }
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(characteristic) = connection.native_axes.as_ref() else {
+        return Ok(None);
+    };
+    send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
+    let packet = connection.peripheral.read(characteristic).await
+        .map_err(|err| format!("cannot read native HID scaling: {err}"))?;
+    let value = decode_native_axes(&packet)?;
+    if value.index != index {
+        return Err("device returned the wrong native scaling profile".to_string());
+    }
+    Ok(Some(value))
+}
+
+#[tauri::command]
+async fn write_native_axes(
+    scale: NativeAxisScale,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let packet = encode_native_axes(&scale)?;
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let characteristic = connection.native_axes.as_ref()
+        .ok_or_else(|| "update the device firmware for native axis scaling".to_string())?;
+    send_control(connection, CTRL_SELECT_EDIT, Some(scale.index)).await?;
+    let previous = connection.peripheral.read(characteristic).await
+        .map_err(|err| format!("cannot snapshot prior native scaling: {err}"))?;
+    decode_native_axes(&previous)?;
+    let result: Result<(), String> = async {
+        connection.peripheral.write(characteristic, &packet, WriteType::WithResponse).await
+            .map_err(|err| format!("cannot write native HID scaling: {err}"))?;
+        let readback = connection.peripheral.read(characteristic).await
+            .map_err(|err| format!("cannot verify native HID scaling: {err}"))?;
+        if readback != packet {
+            return Err("native HID scaling readback differed".to_string());
+        }
+        Ok(())
+    }.await;
+    if let Err(reason) = result {
+        if connection.peripheral.write(characteristic, &previous, WriteType::WithResponse).await.is_err() {
+            return Err(format!("{reason}; rollback failed, reconnect and verify"));
+        }
+        return Err(format!("{reason}; prior native HID scaling restored"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn activate_profile(index: u8, state: State<'_, AppState>) -> Result<BridgeInfo, String> {
     if index >= 3 {
         return Err("profile index is out of range".to_string());
@@ -1937,6 +2031,8 @@ pub fn run() {
             write_action_bindings,
             read_action_timing,
             write_action_timing,
+            read_native_axes,
+            write_native_axes,
             read_profile,
             write_profile,
             activate_profile,
