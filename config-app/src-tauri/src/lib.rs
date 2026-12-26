@@ -309,7 +309,6 @@ fn decode_native_transition_diagnostics(
     })
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 struct NativeProxyStatus {
     requested: bool,
@@ -1009,7 +1008,6 @@ async fn read_transport_diagnostics(
     }
     Ok(Some(diagnostics))
 }
-
 
 #[tauri::command]
 async fn read_native_proxy_status(
