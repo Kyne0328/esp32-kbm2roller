@@ -58,6 +58,10 @@
 #include "hid_transition_queue.h"
 #if CONFIG_APP_USB_PASSTHROUGH
 #include "native_mouse_scale.h"
+#include "diagnostic_timeline.h"
+#if CONFIG_APP_LINK_RECEIVER
+#include "chip_link.h"
+#endif
 #endif
 #endif
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
@@ -353,6 +357,13 @@ static void mapper_task(void *arg)
 
         const bool native_mode = IO_SERVICE_MODE();
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD
+        hid_input_state_t diag_output_state = {0};
+        const bool diag_output = diagnostic_timeline_process(
+            &in, now, native_mode && usb_pad_is_ready()
+#if CONFIG_APP_LINK_RECEIVER
+                  && chip_link_peer_alive()
+#endif
+            , input_state_transitions_pending(), &diag_output_state);
         if (native_mode != was_native_mode) {
             /* Previous USB identity/session must never inherit old press edges. */
             input_state_set_transition_capture(native_mode);
@@ -400,6 +411,16 @@ static void mapper_task(void *arg)
                 }
             } else movement_actions_reset(&actions);
 #endif
+            if (diag_output) {
+                /* Diagnostic replay bypasses the movement-action engine and
+                 * consumes stale physical edge frames until replay finishes. */
+#if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
+                movement_actions_reset(&actions);
+#endif
+                input_state_transitions_clear();
+                IO_PASSTHROUGH_SEND(&diag_output_state);
+                continue;
+            }
             /* Consume ordered physical press/release edges before sending the
              * current absolute state. This avoids losing sub-tick transitions
              * received by UART while the mapper was asleep. */
@@ -455,6 +476,7 @@ static void mapper_task(void *arg)
                     edge.mouse_dy = in.mouse_dy;
                     edge.mouse_wheel = in.mouse_wheel;
                 }
+                diagnostic_timeline_capture_input(&edge, now);
 #if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
                 if (usb_pad_is_ready()) movement_actions_step(&actions, &edge, now);
 #endif
@@ -465,6 +487,7 @@ static void mapper_task(void *arg)
                 if (edges) {
                     in.mouse_dx = in.mouse_dy = in.mouse_wheel = 0;
                 }
+                diagnostic_timeline_capture_input(&in, now);
 #if CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
                 if (usb_pad_is_ready()) movement_actions_step(&actions, &in, now);
 #endif
