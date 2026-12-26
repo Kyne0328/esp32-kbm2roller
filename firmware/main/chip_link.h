@@ -124,9 +124,9 @@ bool chip_link_remote_ota_status(uint8_t out[20]);
 
 #if CONFIG_APP_USB_PROXY
 /* Optional two-wire generic USB HID report proxy transport. */
-bool chip_link_proxy_submit_descriptor(uint8_t address, uint8_t iface,
+bool chip_link_proxy_submit_descriptor(uint8_t slot, uint8_t address, uint8_t iface,
                                        const uint8_t *report_desc, uint16_t len);
-void chip_link_proxy_submit_detach(uint8_t address, uint8_t iface);
+void chip_link_proxy_submit_detach(uint8_t slot, uint8_t address, uint8_t iface);
 bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
                                 const uint8_t *data, uint8_t len);
 #endif

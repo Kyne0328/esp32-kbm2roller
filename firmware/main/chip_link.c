@@ -194,33 +194,50 @@ static uint8_t s_proxy_next_raw_token;
 static volatile bool s_proxy_ack_pending;
 static volatile uint8_t s_proxy_ack_token, s_proxy_ack_code;
 static portMUX_TYPE s_proxy_descriptor_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint8_t s_proxy_descriptor_bytes[LINK_PROXY_CAPACITY];
-static uint16_t s_proxy_descriptor_length;
-static uint8_t s_proxy_descriptor_kind;
+/* Ordered snapshots are critical: one shared staging buffer silently
+ * overwrote descriptors when two physical interfaces appeared together. */
+#define PROXY_STAGE_LIMIT 4u
+static struct {
+    uint8_t bytes[LINK_PROXY_CAPACITY];
+    uint16_t length;
+    uint8_t kind, slot;
+} s_proxy_stage[PROXY_STAGE_LIMIT];
+static uint8_t s_proxy_stage_head, s_proxy_stage_tail, s_proxy_stage_count;
 static volatile bool s_proxy_descriptor_pending;
-bool chip_link_proxy_submit_descriptor(uint8_t address, uint8_t iface,
+static bool proxy_stage(uint8_t slot, uint8_t address, uint8_t iface,
+                        uint8_t kind, const uint8_t *data, uint16_t len)
+{
+    if (slot >= 2 || len > LINK_PROXY_CAPACITY - 2 ||
+        (len && !data)) return false;
+    bool accepted = false;
+    taskENTER_CRITICAL(&s_proxy_descriptor_mux);
+    if (s_proxy_stage_count < PROXY_STAGE_LIMIT) {
+        const uint8_t index = s_proxy_stage_tail;
+        s_proxy_stage[index].bytes[0] = address;
+        s_proxy_stage[index].bytes[1] = iface;
+        if (len) memcpy(s_proxy_stage[index].bytes + 2, data, len);
+        s_proxy_stage[index].length = len + 2;
+        s_proxy_stage[index].kind = kind;
+        s_proxy_stage[index].slot = slot;
+        s_proxy_stage_tail = (index + 1u) % PROXY_STAGE_LIMIT;
+        ++s_proxy_stage_count;
+        s_proxy_descriptor_pending = true;
+        accepted = true;
+    }
+    taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
+    return accepted;
+}
+bool chip_link_proxy_submit_descriptor(uint8_t slot, uint8_t address, uint8_t iface,
                                        const uint8_t *report_desc, uint16_t len)
 {
-    if (!report_desc || !len || len > LINK_PROXY_CAPACITY - 2) return false;
-    taskENTER_CRITICAL(&s_proxy_descriptor_mux);
-    s_proxy_descriptor_bytes[0] = address;
-    s_proxy_descriptor_bytes[1] = iface;
-    memcpy(s_proxy_descriptor_bytes + 2, report_desc, len);
-    s_proxy_descriptor_length = len + 2;
-    s_proxy_descriptor_kind = LINK_PROXY_KIND_DESCRIPTOR;
-    s_proxy_descriptor_pending = true;
-    taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
-    return true;
+    return report_desc && len &&
+           proxy_stage(slot, address, iface, LINK_PROXY_KIND_DESCRIPTOR, report_desc, len);
 }
-void chip_link_proxy_submit_detach(uint8_t address, uint8_t iface)
+void chip_link_proxy_submit_detach(uint8_t slot, uint8_t address, uint8_t iface)
 {
-    taskENTER_CRITICAL(&s_proxy_descriptor_mux);
-    s_proxy_descriptor_bytes[0] = address;
-    s_proxy_descriptor_bytes[1] = iface;
-    s_proxy_descriptor_length = 2;
-    s_proxy_descriptor_kind = LINK_PROXY_KIND_DETACH;
-    s_proxy_descriptor_pending = true;
-    taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
+    if (!proxy_stage(slot, address, iface, LINK_PROXY_KIND_DETACH, NULL, 0))
+        ESP_LOGE(TAG, "proxy detach staging full slot=%u addr=%u iface=%u",
+                 slot, address, iface);
 }
 bool chip_link_proxy_submit_raw(uint8_t address, uint8_t iface,
                                 const uint8_t *data, uint8_t len)
@@ -246,15 +263,19 @@ static void proxy_send_snapshot_tick(int64_t now)
     }
     if (!s_proxy_tx.state && s_proxy_descriptor_pending) {
         uint16_t length;
-        uint8_t kind;
+        uint8_t kind, slot;
         taskENTER_CRITICAL(&s_proxy_descriptor_mux);
-        length = s_proxy_descriptor_length;
-        kind = s_proxy_descriptor_kind;
-        memcpy(s_proxy_stage_buf, s_proxy_descriptor_bytes, length);
-        s_proxy_descriptor_pending = false;
+        const uint8_t index = s_proxy_stage_head;
+        length = s_proxy_stage[index].length;
+        kind = s_proxy_stage[index].kind;
+        slot = s_proxy_stage[index].slot;
+        memcpy(s_proxy_stage_buf, s_proxy_stage[index].bytes, length);
+        s_proxy_stage_head = (index + 1u) % PROXY_STAGE_LIMIT;
+        --s_proxy_stage_count;
+        s_proxy_descriptor_pending = s_proxy_stage_count != 0;
         taskEXIT_CRITICAL(&s_proxy_descriptor_mux);
         (void)link_proxy_tx_start(&s_proxy_tx, ++s_proxy_next_token,
-                                  kind, 0, s_proxy_stage_buf, length);
+                                  kind, slot, s_proxy_stage_buf, length);
     }
     uint8_t type, payload[LINK_PROXY_FRAME_LIMIT], len;
     if (link_proxy_tx_poll(&s_proxy_tx, (uint32_t)(now / 1000),
@@ -1022,12 +1043,13 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
                 if (s_proxy_rx.kind == LINK_PROXY_KIND_DESCRIPTOR &&
                     s_proxy_rx.length > 2) {
                     if (!usb_pad_proxy_descriptor_received(
-                            s_proxy_rx.data[0], s_proxy_rx.data[1],
+                            s_proxy_rx.slot, s_proxy_rx.data[0], s_proxy_rx.data[1],
                             s_proxy_rx.data + 2, s_proxy_rx.length - 2))
                         ack[1] = LINK_PROXY_ACK_INVALID;
                 } else if (s_proxy_rx.kind == LINK_PROXY_KIND_DETACH &&
                            s_proxy_rx.length == 2) {
-                    usb_pad_proxy_detached(s_proxy_rx.data[0], s_proxy_rx.data[1]);
+                    usb_pad_proxy_detached(s_proxy_rx.slot, s_proxy_rx.data[0],
+                                            s_proxy_rx.data[1]);
                 } else ack[1] = LINK_PROXY_ACK_INVALID;
             }
             if (!reverse_enqueue(LINK_PROXY_TYPE_ACK, ack, sizeof(ack)))
