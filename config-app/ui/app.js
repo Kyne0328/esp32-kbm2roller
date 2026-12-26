@@ -459,6 +459,7 @@
     $("lab-import").disabled = !state.connected || !state.profile;
     renderActionBindings();
     renderActionTiming();
+    renderProfileBackup();
 
     if (!state.connected) {
       $("live-state").textContent = state.connecting ? "Connecting…" : "Not connected";
@@ -527,6 +528,7 @@
       button.setAttribute("aria-selected", String(index === state.selectedProfile));
     });
     $("activate-profile").disabled = !state.connected || state.info?.active_profile === state.selectedProfile;
+    renderProfileBackup();
   }
 
   function buildButtonOptions(select, selected = 0) {
@@ -1079,11 +1081,185 @@
     $("walk-max-radius").addEventListener("input", () => sync(false));
   }
 
+
+  function renderProfileBackup() {
+    const ready = Boolean(state.connected && state.profile);
+    $("backup-profile-name").textContent = PROFILE_NAMES[state.selectedProfile];
+    for (const id of ["export-profile-json", "copy-profile-json", "import-profile-trigger"])
+      $(id).disabled = !ready;
+    $("profile-file-status").textContent = ready
+      ? PROFILE_NAMES[state.selectedProfile] +
+        (state.unsaved ? " · unsaved live changes" : " · synced with device")
+      : "Connect to a bridge to import or export device-backed settings.";
+  }
+
+  async function profileJson() {
+    if (!state.connected || !state.profile) throw Error("Connect to a bridge first.");
+    await flushLiveWrite();
+    await state.writeChain;
+    const bundle = {
+      format: "esp32-kk-profile",
+      version: 1,
+      profile: { ...state.profile, bindings: state.profile.bindings.map(b => ({ ...b })) },
+      actions: state.actions
+        ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
+      actionTiming: state.actionTiming ? { ...state.actionTiming } : null
+    };
+    if (bundle.profile.index !== state.selectedProfile)
+      throw Error("Profile selection changed during export.");
+    return JSON.stringify(bundle, null, 2);
+  }
+
+  function validateImportedProfile(raw) {
+    if (!raw || raw.format !== "esp32-kk-profile" || raw.version !== 1 ||
+        !raw.profile || typeof raw.profile !== "object" ||
+        !Array.isArray(raw.profile.bindings) || !state.profile ||
+        raw.profile.bindings.length !== state.profile.bindings.length)
+      throw Error("The file is not a compatible ESP32-KK profile backup.");
+    for (const [key, value] of Object.entries(state.profile)) {
+      if (!(key in raw.profile)) throw Error("Missing profile field: " + key);
+      if (key === "bindings") {
+        if (!raw.profile.bindings.every(b => b && typeof b === "object"))
+          throw Error("Invalid controller mappings.");
+      } else if (typeof raw.profile[key] !== typeof value ||
+                 (typeof value === "number" && !Number.isInteger(raw.profile[key]))) {
+        throw Error("Invalid profile field: " + key);
+      }
+    }
+    const next = {
+      profile: { ...raw.profile, index: state.selectedProfile,
+                 bindings: raw.profile.bindings.map(b => ({ ...b })) },
+      actions: state.actions,
+      timing: state.actionTiming,
+      haveActions: false,
+      haveTiming: false
+    };
+    if (raw.actions !== null && raw.actions !== undefined) {
+      if (!state.actions || !Array.isArray(raw.actions.bindings) ||
+          raw.actions.bindings.length !== 5 ||
+          !raw.actions.bindings.every(validActionCode) ||
+          typeof raw.actions.enabled !== "boolean")
+        throw Error("Unsupported or invalid movement action bindings.");
+      const bound = raw.actions.bindings.filter(x => x !== 0);
+      if (new Set(bound).size !== bound.length)
+        throw Error("An action activation key is assigned more than once.");
+      next.actions = { ...raw.actions, index: state.selectedProfile,
+                       bindings: raw.actions.bindings.slice() };
+      next.haveActions = true;
+    }
+    if (raw.actionTiming !== null && raw.actionTiming !== undefined) {
+      if (!state.actionTiming || typeof raw.actionTiming !== "object")
+        throw Error("The connected firmware does not support action timing.");
+      for (const {field,min,max} of ACTION_TIMING_FIELDS) {
+        const value = raw.actionTiming[field];
+        if (!Number.isInteger(value) || value < min || value > max)
+          throw Error("Invalid movement timing field: " + field);
+      }
+      next.timing = { ...raw.actionTiming, index: state.selectedProfile };
+      next.haveTiming = true;
+    }
+    return next;
+  }
+
+  async function importProfileJson(raw) {
+    if (!state.connected || !state.profile) throw Error("Connect to a bridge first.");
+    await flushLiveWrite();
+    await state.writeChain;
+    const next = validateImportedProfile(raw);
+    const epoch = state.writeEpoch;
+    const before = {
+      profile: { ...state.profile, bindings: state.profile.bindings.map(b => ({ ...b })) },
+      actions: state.actions ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
+      timing: state.actionTiming ? { ...state.actionTiming } : null
+    };
+    let profileWritten = false, actionsWritten = false, timingWritten = false;
+    try {
+      await invoke("write_profile", { profile: next.profile });
+      profileWritten = true;
+      if (next.haveActions) {
+        await invoke("write_action_bindings", { actions: next.actions });
+        actionsWritten = true;
+      }
+      if (next.haveTiming) {
+        await invoke("write_action_timing", { timing: next.timing });
+        timingWritten = true;
+      }
+      if (epoch !== state.writeEpoch) throw Error("The BLE session changed.");
+      state.profile = next.profile;
+      state.actions = next.actions;
+      state.actionTiming = next.timing;
+      state.unsaved = true;
+      syncProfileToForm();
+      renderActionBindings();
+      renderActionTiming();
+      updateConnectionUi();
+      showToast("Profile imported live. Save to device to persist.");
+    } catch (error) {
+      let restoreFailed = false;
+      if (epoch === state.writeEpoch) {
+        for (const [written, command, value] of [
+          [timingWritten, "write_action_timing", {timing: before.timing}],
+          [actionsWritten, "write_action_bindings", {actions: before.actions}],
+          [profileWritten, "write_profile", {profile: before.profile}]
+        ]) {
+          if (!written) continue;
+          try { await invoke(command, value); } catch (_) { restoreFailed = true; }
+        }
+        state.profile = before.profile;
+        state.actions = before.actions;
+        state.actionTiming = before.timing;
+        syncProfileToForm();
+        renderActionBindings();
+        renderActionTiming();
+        updateConnectionUi();
+      }
+      throw Error(errorMessage(error) +
+        (restoreFailed ? "; rollback incomplete, reconnect and verify." : ""));
+    }
+  }
+
+  function wireProfileBackup() {
+    $("export-profile-json").addEventListener("click", async () => {
+      try {
+        const json = await profileJson();
+        const url = URL.createObjectURL(new Blob([json], {type: "application/json"}));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "esp32-kk-" + PROFILE_NAMES[state.selectedProfile].toLowerCase() + ".json";
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast("Export requested.");
+      } catch (error) { showToast(errorMessage(error), true); }
+    });
+    $("copy-profile-json").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(await profileJson());
+        showToast("Profile JSON copied.");
+      } catch (error) { showToast(errorMessage(error), true); }
+    });
+    $("import-profile-trigger").addEventListener("click", () => $("import-profile-file").click());
+    $("import-profile-file").addEventListener("change", async () => {
+      const file = $("import-profile-file").files?.[0];
+      $("import-profile-file").value = "";
+      if (!file) return;
+      if (file.size > 128 * 1024) {
+        showToast("The profile exceeds 128 KiB.", true);
+        return;
+      }
+      try { await importProfileJson(JSON.parse(await file.text())); }
+      catch (error) { showToast(errorMessage(error), true); }
+    });
+    renderProfileBackup();
+  }
+
   function wireUi() {
     buildMappings();
     wireLab();
     wireActionBindings();
     wireActionTiming();
+    wireProfileBackup();
     updateCurve();
 
     qsa(".nav-item").forEach((button) => {
