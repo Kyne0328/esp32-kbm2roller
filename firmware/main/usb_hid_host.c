@@ -62,6 +62,11 @@ static bool proxy_select_iface(hid_host_device_handle_t handle,
     if (!desc || n == 0 || n > 1022 ||
         hid_descriptor_validate(desc, n, 64) != HID_DESCRIPTOR_VALID)
         return false;
+    /* Only boot interfaces implement SET_PROTOCOL; report-protocol-only
+     * interfaces (including vendor HID) typically STALL that request. */
+    if (params->sub_class == HID_SUBCLASS_BOOT_INTERFACE &&
+        hid_class_request_set_protocol(handle, HID_REPORT_PROTOCOL_REPORT) != ESP_OK)
+        return false;
     if (chip_link_proxy_submit_descriptor(params->addr, params->iface_num,
                                           desc, (uint16_t)n)) {
         s_proxy_selected = true;
@@ -77,7 +82,7 @@ static void proxy_choose_survivor(void)
 {
     for (int i = 0; i < USB_HID_MAX_IFACES && !s_proxy_selected; ++i) {
         iface_t *candidate = &s_ifaces[i];
-        if (!candidate->in_use || !candidate->parsed_layout) continue;
+        if (!candidate->in_use) continue;
         hid_host_dev_params_t params;
         if (hid_host_device_get_params(candidate->handle, &params) == ESP_OK)
             (void)proxy_select_iface(candidate->handle, &params);
@@ -615,8 +620,18 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
                  (unsigned)desc_len, iface->layout.keyboard_count, iface->layout.mouse_count);
     }
 
-    if (!iface->has_keyboard && !iface->has_mouse && !iface->has_consumer) {
-        ESP_LOGI(TAG, "  interface has no keyboard/mouse inputs - ignoring");
+    /* A valid but application-unknown HID report map is still eligible for
+     * the dedicated raw-report proxy backend. It must not be discarded merely
+     * because the generic KBM parser doesn't understand its usage pages. */
+#if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
+    const bool proxy_candidate = descriptor_status == HID_DESCRIPTOR_VALID &&
+                                 desc_len <= 1022;
+#else
+    const bool proxy_candidate = false;
+#endif
+    if (!iface->has_keyboard && !iface->has_mouse && !iface->has_consumer &&
+        !proxy_candidate) {
+        ESP_LOGI(TAG, "  interface has no supported HID inputs - ignoring");
         free_iface(iface);
         hid_host_device_close(dev);
         return;
@@ -639,14 +654,11 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
     }
 
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
-    if (!s_proxy_selected && iface->parsed_layout) {
-        /* Report protocol is required when forwarding the actual report map.
-         * Fall back to the unchanged generic keyboard/mouse translation when
-         * a physical device cannot enter report protocol. */
-        if (hid_class_request_set_protocol(dev, HID_REPORT_PROTOCOL_REPORT) == ESP_OK) {
-            iface->use_generic = true;
-            (void)proxy_select_iface(dev, &params);
-        }
+    if (!s_proxy_selected && proxy_candidate &&
+        proxy_select_iface(dev, &params)) {
+        /* Raw proxy receives the full report layout. Generic parsing remains
+         * available only for usages it can actually decode. */
+        iface->use_generic = true;
     }
 #endif
 
