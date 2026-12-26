@@ -30,6 +30,8 @@ const RADIAL_UUID: Uuid = Uuid::from_u128(0xf3641408_00b0_4240_ba50_05ca45bf8abc
 const DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf3641409_00b0_4240_ba50_05ca45bf8abc);
 const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_BINDINGS_UUID: Uuid = Uuid::from_u128(0xf364140b_00b0_4240_ba50_05ca45bf8abc);
+const ACTION_BINDINGS_V2_UUID: Uuid = Uuid::from_u128(0xf3641417_00b0_4240_ba50_05ca45bf8abc);
+const ACTION_EXTRA_TIMING_UUID: Uuid = Uuid::from_u128(0xf3641418_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_TIMING_UUID: Uuid = Uuid::from_u128(0xf364140c_00b0_4240_ba50_05ca45bf8abc);
 const TRANSITION_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140d_00b0_4240_ba50_05ca45bf8abc);
 const TRACE_CONTROL_UUID: Uuid = Uuid::from_u128(0xf364140e_00b0_4240_ba50_05ca45bf8abc);
@@ -70,6 +72,7 @@ struct BleConnection {
     ota_control: Option<Characteristic>,
     ota_data: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
+    action_extra_timing: Option<Characteristic>,
     action_timing: Option<Characteristic>,
     control: Characteristic,
     telemetry: Characteristic,
@@ -155,21 +158,18 @@ struct ActionBindings {
     bindings: Vec<u8>,
 }
 
-fn encode_action_bindings(map: &ActionBindings) -> Result<[u8; 8], String> {
-    if map.index >= 3 || map.bindings.len() != 5 {
+fn encode_action_bindings(map: &ActionBindings) -> Result<Vec<u8>, String> {
+    if map.index >= 3 || (map.bindings.len() != 5 && map.bindings.len() != 13) {
         return Err("invalid action-profile index or binding count".to_string());
     }
-    let mut output = [0u8; 8];
-    output[0] = 1;
+    let mut output = vec![0u8; 3 + map.bindings.len()];
+    output[0] = if map.bindings.len() == 5 { 1 } else { 2 };
     output[1] = map.index;
     output[2] = u8::from(map.enabled);
     for (i, &code) in map.bindings.iter().enumerate() {
-        if !(code == 0
-            || code == 0x80
-            || code == 0x81
-            || ((4..=0x52).contains(&code)
-                && ![0x04, 0x07, 0x16, 0x1a, 0x29, 0x2c].contains(&code)))
-        {
+        if !(code == 0 || code == 0x80 || code == 0x81 ||
+            ((4..=0x52).contains(&code) &&
+             ![0x04, 0x07, 0x16, 0x1a, 0x29, 0x2c].contains(&code))) {
             return Err("choose a supported key that is not WASD, Space, or Escape".to_string());
         }
         if code != 0 && map.bindings[..i].contains(&code) {
@@ -179,18 +179,18 @@ fn encode_action_bindings(map: &ActionBindings) -> Result<[u8; 8], String> {
     }
     Ok(output)
 }
-
 fn decode_action_bindings(data: &[u8]) -> Result<ActionBindings, String> {
-    if data.len() != 8 || data[0] != 1 || data[1] >= 3 || data[2] > 1 {
+    if (data.len() != 8 && data.len() != 16) ||
+        data.first() != Some(&(if data.len() == 8 { 1 } else { 2 })) ||
+        data[1] >= 3 || data[2] > 1 {
         return Err("unsupported action bindings packet".to_string());
     }
-    let actions = ActionBindings {
-        index: data[1],
-        enabled: data[2] != 0,
-        bindings: data[3..].to_vec(),
+    let map = ActionBindings {
+        index: data[1], enabled: data[2] != 0,
+        bindings: data[3..].to_vec()
     };
-    encode_action_bindings(&actions)?;
-    Ok(actions)
+    encode_action_bindings(&map)?;
+    Ok(map)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,6 +290,57 @@ fn decode_action_timing(packet: &[u8]) -> Result<ActionTiming, String> {
         mantle_jump_gap_ms: value(7),
     };
     encode_action_timing(&t)?;
+    Ok(t)
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ActionExtraTiming {
+    index: u8,
+    bridge_step_ms: u16,
+    yuki_step_ms: u16,
+    raf_step_ms: u16,
+    loot_cadence_ms: u16,
+    inspect_cadence_ms: u16,
+    finisher_hold_ms: u16,
+    armour_step_ms: u16,
+    utility_press_ms: u16,
+}
+fn encode_action_extra_timing(t: &ActionExtraTiming) -> Result<[u8; 18], String> {
+    if t.index >= 3 || !(5..=250).contains(&t.bridge_step_ms) ||
+        !(5..=250).contains(&t.yuki_step_ms) ||
+        !(5..=250).contains(&t.raf_step_ms) ||
+        !(30..=500).contains(&t.loot_cadence_ms) ||
+        !(30..=500).contains(&t.inspect_cadence_ms) ||
+        !(100..=1500).contains(&t.finisher_hold_ms) ||
+        !(20..=400).contains(&t.armour_step_ms) ||
+        !(2..=90).contains(&t.utility_press_ms) ||
+        t.utility_press_ms >= t.loot_cadence_ms ||
+        t.utility_press_ms >= t.inspect_cadence_ms {
+        return Err("extra-action timing is out of range".to_string());
+    }
+    let mut data = [0u8;18];
+    data[0] = 1;
+    data[1] = t.index;
+    for (i, v) in [t.bridge_step_ms,t.yuki_step_ms,t.raf_step_ms,
+                   t.loot_cadence_ms,t.inspect_cadence_ms,t.finisher_hold_ms,
+                   t.armour_step_ms,t.utility_press_ms].iter().enumerate() {
+        data[2+i*2..4+i*2].copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(data)
+}
+fn decode_action_extra_timing(data: &[u8]) -> Result<ActionExtraTiming, String> {
+    if data.len() != 18 || data[0] != 1 {
+        return Err("unsupported extra-action timing packet".to_string());
+    }
+    let v = |i:usize| u16::from_le_bytes([data[2+i*2], data[3+i*2]]);
+    let t = ActionExtraTiming {
+        index: data[1],
+        bridge_step_ms: v(0), yuki_step_ms: v(1), raf_step_ms: v(2),
+        loot_cadence_ms: v(3), inspect_cadence_ms: v(4),
+        finisher_hold_ms: v(5), armour_step_ms: v(6), utility_press_ms: v(7)
+    };
+    encode_action_extra_timing(&t)?;
     Ok(t)
 }
 
@@ -1097,7 +1148,10 @@ async fn connect_bridge(
         action_bindings: peripheral
             .characteristics()
             .into_iter()
-            .find(|ch| ch.uuid == ACTION_BINDINGS_UUID),
+            .find(|ch| ch.uuid == ACTION_BINDINGS_V2_UUID)
+            .or_else(|| peripheral.characteristics()
+                .into_iter()
+                .find(|ch| ch.uuid == ACTION_BINDINGS_UUID)),
         transition_diagnostics: peripheral
             .characteristics()
             .into_iter()
@@ -1138,6 +1192,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == OTA_DATA_UUID),
+        action_extra_timing: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == ACTION_EXTRA_TIMING_UUID),
         action_timing: peripheral
             .characteristics()
             .into_iter()
@@ -1963,7 +2021,7 @@ async fn write_action_bindings(
         .read(characteristic)
         .await
         .map_err(|err| format!("cannot snapshot movement action keys: {err}"))?;
-    if previous.len() != new_data.len() {
+    if previous.len() != new_data.len() || previous.first() != new_data.first() {
         return Err("device movement action key schema is incompatible".to_string());
     }
     let result: Result<(), String> = async {
@@ -2075,6 +2133,56 @@ async fn write_action_timing(
             return Err(format!("{reason}; rollback failed; reconnect and verify"));
         }
         return Err(format!("{reason}; previous timing restored"));
+    }
+    Ok(())
+}
+
+
+#[tauri::command]
+async fn read_action_extra_timing(
+    index: u8, state: State<'_, AppState>
+) -> Result<Option<ActionExtraTiming>, String> {
+    if index >= 3 { return Err("profile index is out of range".to_string()); }
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(ch) = connection.action_extra_timing.as_ref() else {
+        return Ok(None);
+    };
+    send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
+    let data = connection.peripheral.read(ch).await
+        .map_err(|e| format!("cannot read extra-action timing: {e}"))?;
+    let timing = decode_action_extra_timing(&data)?;
+    if timing.index != index { return Err("device returned wrong extra-action profile".to_string()); }
+    Ok(Some(timing))
+}
+#[tauri::command]
+async fn write_action_extra_timing(
+    timing: ActionExtraTiming, state: State<'_, AppState>
+) -> Result<(), String> {
+    let data = encode_action_extra_timing(&timing)?;
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let ch = connection.action_extra_timing.as_ref()
+        .ok_or_else(|| "update s3pad firmware for expanded action timing".to_string())?;
+    send_control(connection, CTRL_SELECT_EDIT, Some(timing.index)).await?;
+    let old = connection.peripheral.read(ch).await
+        .map_err(|e| format!("cannot snapshot extra-action timing: {e}"))?;
+    if old.len() != data.len() { return Err("extra-action timing schema mismatch".to_string()); }
+    let applied: Result<(), String> = async {
+        connection.peripheral.write(ch, &data, WriteType::WithResponse).await
+            .map_err(|e| format!("cannot update extra-action timing: {e}"))?;
+        let readback = connection.peripheral.read(ch).await
+            .map_err(|e| format!("cannot verify extra-action timing: {e}"))?;
+        if readback != data { return Err("extra-action timing verification differed".to_string()); }
+        Ok(())
+    }.await;
+    if let Err(err) = applied {
+        if connection.peripheral.write(ch, &old, WriteType::WithResponse).await.is_err() {
+            return Err(format!("{err}; rollback failed, reconnect and verify"));
+        }
+        return Err(format!("{err}; previous timing restored"));
     }
     Ok(())
 }
@@ -2282,6 +2390,8 @@ pub fn run() {
             write_action_bindings,
             read_action_timing,
             write_action_timing,
+            read_action_extra_timing,
+            write_action_extra_timing,
             read_native_axes,
             write_native_axes,
             read_profile,

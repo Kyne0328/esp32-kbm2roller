@@ -110,6 +110,12 @@ static ble_uuid128_t s_usb_completions_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_native_axes_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x13, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_action_keys_v2_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x17, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_action_extra_timing_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x18, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_action_keys_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0b, 0x14, 0x64, 0xf3);
@@ -719,18 +725,17 @@ static int host_diag_access(uint16_t conn_handle, uint16_t attr_handle,
 
 
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
-/* Optional BLE characteristic v1: [schema=1, profile, enabled, five bindings].
- * Writes require an encrypted BLE link like the existing profile controls. */
+/* Legacy [v1, profile, enabled, 5 binds] stays compatible with old apps. */
 static int actions_access(uint16_t conn_handle, uint16_t attr_handle,
                           struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)conn_handle; (void)attr_handle; (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        bridge_action_bindings_t actions;
-        if (bridge_action_bindings_get(s_edit_profile, &actions) != ESP_OK)
+        bridge_action_bindings_t map;
+        if (bridge_action_bindings_get(s_edit_profile, &map) != ESP_OK)
             return BLE_ATT_ERR_UNLIKELY;
-        uint8_t data[8] = {1, s_edit_profile, actions.enabled};
-        memcpy(data + 3, actions.bindings, BRIDGE_ACTION_COUNT);
+        uint8_t data[8] = {1, s_edit_profile, map.enabled};
+        memcpy(data + 3, map.bindings, 5);
         return append_flat(ctxt->om, data, sizeof(data));
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
@@ -738,9 +743,89 @@ static int actions_access(uint16_t conn_handle, uint16_t attr_handle,
         const int rc = copy_write(ctxt, data, sizeof(data));
         if (rc != 0) return rc;
         if (data[0] != 1 || data[1] != s_edit_profile) return BLE_ATT_ERR_UNLIKELY;
-        bridge_action_bindings_t actions = {.enabled = data[2]};
-        memcpy(actions.bindings, data + 3, BRIDGE_ACTION_COUNT);
-        if (bridge_action_bindings_set(s_edit_profile, &actions) != ESP_OK)
+        bridge_action_bindings_t map;
+        if (bridge_action_bindings_get(s_edit_profile, &map) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        map.enabled = data[2];
+        memcpy(map.bindings, data + 3, 5);
+        /* An old client can rebind a legacy action to a newer action's key.
+         * Unbind only that conflicting new action instead of failing or
+         * allowing two controls to consume the same physical input. */
+        for (unsigned i = 5; i < BRIDGE_ACTION_COUNT; ++i)
+            for (unsigned j = 0; j < 5; ++j)
+                if (map.bindings[i] && map.bindings[i] == map.bindings[j])
+                    map.bindings[i] = 0;
+        if (bridge_action_bindings_set(s_edit_profile, &map) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+/* v2 binding characteristic, 16 bytes, fits default 20-byte ATT MTU. */
+static int actions_v2_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        bridge_action_bindings_t map;
+        if (bridge_action_bindings_get(s_edit_profile, &map) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        uint8_t data[3 + BRIDGE_ACTION_COUNT] = {2, s_edit_profile, map.enabled};
+        memcpy(data + 3, map.bindings, BRIDGE_ACTION_COUNT);
+        return append_flat(ctxt->om, data, sizeof(data));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t data[3 + BRIDGE_ACTION_COUNT];
+        const int rc = copy_write(ctxt, data, sizeof(data));
+        if (rc != 0) return rc;
+        if (data[0] != 2 || data[1] != s_edit_profile) return BLE_ATT_ERR_UNLIKELY;
+        bridge_action_bindings_t map = {.enabled = data[2]};
+        memcpy(map.bindings, data + 3, BRIDGE_ACTION_COUNT);
+        if (bridge_action_bindings_set(s_edit_profile, &map) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+/* v1 extra-timing packet: [1, profile, 8x LE16] (18 bytes). */
+static int action_extra_timing_access(uint16_t conn_handle, uint16_t attr_handle,
+                                     struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        bridge_action_extra_timing_t t;
+        if (bridge_action_extra_timing_get(s_edit_profile, &t) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        const uint16_t v[8] = {
+            t.bridge_step_ms, t.yuki_step_ms, t.raf_step_ms,
+            t.loot_cadence_ms, t.inspect_cadence_ms, t.finisher_hold_ms,
+            t.armour_step_ms, t.utility_press_ms
+        };
+        uint8_t packet[18] = {1, s_edit_profile};
+        for (unsigned i = 0; i < 8; ++i) put_u16(packet + 2 + 2 * i, v[i]);
+        return append_flat(ctxt->om, packet, sizeof(packet));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t packet[18];
+        const int rc = copy_write(ctxt, packet, sizeof(packet));
+        if (rc != 0) return rc;
+        if (packet[0] != 1 || packet[1] != s_edit_profile)
+            return BLE_ATT_ERR_UNLIKELY;
+        bridge_action_extra_timing_t t = {
+            .bridge_step_ms = get_u16(packet + 2),
+            .yuki_step_ms = get_u16(packet + 4),
+            .raf_step_ms = get_u16(packet + 6),
+            .loot_cadence_ms = get_u16(packet + 8),
+            .inspect_cadence_ms = get_u16(packet + 10),
+            .finisher_hold_ms = get_u16(packet + 12),
+            .armour_step_ms = get_u16(packet + 14),
+            .utility_press_ms = get_u16(packet + 16)
+        };
+        if (bridge_action_extra_timing_set(s_edit_profile, &t) != ESP_OK)
             return BLE_ATT_ERR_UNLIKELY;
         s_dirty = true;
         return 0;
@@ -1210,6 +1295,18 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
             {
                 .uuid = &s_action_keys_uuid.u,
                 .access_cb = actions_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_action_keys_v2_uuid.u,
+                .access_cb = actions_v2_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_action_extra_timing_uuid.u,
+                .access_cb = action_extra_timing_access,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
                          BLE_GATT_CHR_F_WRITE_ENC,
             },
