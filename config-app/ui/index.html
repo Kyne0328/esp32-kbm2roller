@@ -33,6 +33,7 @@
           <span class="nav-glyph" aria-hidden="true">↗</span>
           <span>Movement</span>
         </button>
+        <button class="nav-item" data-view="native" type="button"><span class="nav-glyph" aria-hidden="true">⌨</span><span>Native HID</span></button>
         <button class="nav-item" data-view="actions" type="button">
           <span class="nav-glyph" aria-hidden="true">⌁</span>
           <span>Actions</span>
@@ -224,6 +225,32 @@
         </div>
       </section>
 
+
+      
+      <section id="view-native" class="view" aria-labelledby="native-title">
+        <div class="view-heading"><div><p class="eyebrow">Distinct USB output identity</p>
+          <h2 id="native-title">Native keyboard &amp; mouse</h2>
+          <p>Generic native HID merges physical keyboard and mouse inputs. The optional proxy presents a single compatible physical HID report descriptor and unmodified reports.</p>
+        </div></div>
+        <article class="panel">
+          <div class="panel-heading"><div><span class="panel-kicker">Advanced two-wire build</span><h3>Native HID output backend</h3></div></div>
+          <div class="select-row"><label for="native-backend">Backend</label>
+            <select id="native-backend" disabled>
+              <option value="generic">Generic merged keyboard and mouse</option>
+              <option value="proxy">Raw physical HID report proxy (one interface)</option>
+            </select>
+          </div>
+          <p id="native-backend-support" role="status" class="field-hint">Connect a compatible device to configure proxy output.</p>
+          <dl class="native-proxy-metrics">
+            <div><dt>Output state</dt><dd id="native-proxy-active">—</dd></div>
+            <div><dt>Physical interface</dt><dd id="native-proxy-interface">—</dd></div>
+            <div><dt>Report descriptor</dt><dd id="native-proxy-descriptor">—</dd></div>
+            <div><dt>Dropped reports</dt><dd id="native-proxy-drops">—</dd></div>
+          </dl>
+          <p class="field-hint">Requires both chips to have proxy firmware and the optional second UART wire. Changes take effect after native USB re-enumeration. The proxy keeps the bridge's own USB identity and does not support arbitrary vendor drivers.</p>
+          <button id="native-refresh" class="button button-secondary" type="button" disabled>Refresh status</button>
+        </article>
+      </section>
 
       <section id="view-actions" class="view" aria-labelledby="actions-title">
         <div class="view-heading">

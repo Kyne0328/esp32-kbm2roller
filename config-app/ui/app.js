@@ -43,6 +43,7 @@
     telemetry: null,
     diagnosticsPending: false,
     traceStatus: null,
+    proxyStatus: null,
     hydrating: false,
     unsaved: false,
     liveWriteTimer: null,
@@ -461,9 +462,12 @@
     renderActionBindings();
     renderActionTiming();
     renderProfileBackup();
+    renderNativeProxy();
     if (!state.connected) {
       state.traceStatus = null;
+      state.proxyStatus = null;
       renderTraceStatus();
+      renderNativeProxy();
     }
 
     if (!state.connected) {
@@ -969,6 +973,55 @@
   }
 
 
+
+  function renderNativeProxy() {
+    const p = state.proxyStatus;
+    const supported = Boolean(state.connected && p);
+    $("native-backend").disabled = !supported;
+    $("native-backend").value = p?.requested ? "proxy" : "generic";
+    $("native-refresh").disabled = !state.connected;
+    $("native-backend-support").textContent = !state.connected
+      ? "Connect to check native HID output options."
+      : !p ? "This firmware supports generic HID but not report proxying."
+      : p.available ? "A physical HID descriptor is available."
+      : "No compatible physical HID descriptor received yet.";
+    $("native-proxy-active").textContent = !p ? "—" : p.active ? "Proxy active" :
+      p.requested ? "Requested (awaiting native USB)" : "Generic native HID";
+    $("native-proxy-interface").textContent = !p?.available ? "—" :
+      String(p.address) + " / " + String(p.interface_number);
+    $("native-proxy-descriptor").textContent = p?.available
+      ? String(p.descriptor_length) + " bytes" : "—";
+    $("native-proxy-drops").textContent = p ? p.dropped_reports.toLocaleString() : "—";
+  }
+  async function refreshNativeProxy() {
+    if (!state.connected) { state.proxyStatus = null; renderNativeProxy(); return; }
+    try { state.proxyStatus = await invoke("read_native_proxy_status"); }
+    catch (error) {
+      state.proxyStatus = null;
+      showToast("Native proxy status read failed: " + errorMessage(error), true);
+    }
+    renderNativeProxy();
+  }
+  function wireNativeProxy() {
+    $("native-backend").addEventListener("change", async () => {
+      if (!state.proxyStatus) return;
+      const previous = state.proxyStatus;
+      const enabled = $("native-backend").value === "proxy";
+      try {
+        state.proxyStatus = await invoke("set_native_proxy", { enabled });
+        state.unsaved = true;
+        updateConnectionUi();
+        showToast("Native backend changed. Save to device to persist.");
+      } catch (error) {
+        state.proxyStatus = previous;
+        showToast(errorMessage(error), true);
+      }
+      renderNativeProxy();
+    });
+    $("native-refresh").addEventListener("click", () => { void refreshNativeProxy(); });
+    renderNativeProxy();
+  }
+
   function renderTraceStatus() {
     const status = state.traceStatus;
     const compatible = Boolean(state.connected && status);
@@ -1387,6 +1440,7 @@
     wireActionTiming();
     wireProfileBackup();
     wireTrace();
+    wireNativeProxy();
     updateCurve();
 
     qsa(".nav-item").forEach((button) => {
@@ -1394,6 +1448,7 @@
         qsa(".nav-item").forEach((item) => item.classList.toggle("is-active", item === button));
         qsa(".view").forEach((view) => view.classList.remove("is-visible"));
         $(`view-${button.dataset.view}`).classList.add("is-visible");
+        if (button.dataset.view === "native") void refreshNativeProxy();
         if (button.dataset.view === "diagnostics") {
           refreshTransportDiagnostics();
           void refreshTraceStatus();
