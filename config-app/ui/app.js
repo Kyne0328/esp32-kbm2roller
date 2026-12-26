@@ -495,6 +495,8 @@
         ? "Measured model · saved with profile"
         : "Legacy v4 range model"
       : "Requires firmware / BLE config v4";
+    /* Generic form enabling above must not override characteristic support. */
+    renderActionTiming();
   }
 
   function updateInfoUi() {
