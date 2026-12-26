@@ -890,12 +890,18 @@ static int native_proxy_access(uint16_t conn_handle, uint16_t attr_handle,
 
 
 #if CONFIG_APP_OTA_DELIVERY
+static uint8_t s_ota_target; /* 0=pad, 1=physical input host via reverse UART */
 static int ota_control_access(uint16_t conn_handle, uint16_t attr_handle,
                               struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)conn_handle; (void)attr_handle; (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         uint8_t status[OTA_BLE_STATUS_SIZE];
+#if CONFIG_APP_OTA_RELAY
+        if (s_ota_target && !chip_link_remote_ota_status(status))
+            return BLE_ATT_ERR_UNLIKELY;
+        else if (!s_ota_target)
+#endif
         ota_ble_status(status);
         return append_flat(ctxt->om, status, sizeof(status));
     }
@@ -903,6 +909,21 @@ static int ota_control_access(uint16_t conn_handle, uint16_t attr_handle,
         uint8_t packet[OTA_BLE_CONTROL_SIZE];
         const int rc = copy_write(ctxt, packet, sizeof(packet));
         if (rc != 0) return rc;
+        if (packet[0] != 1) return BLE_ATT_ERR_UNLIKELY;
+        /* The target can only change at BEGIN or a status query, never in
+         * the middle of a transferred image without explicit intent. */
+        if (packet[1] == 1 || packet[1] == 7) {
+            if (packet[18] > 1) return BLE_ATT_ERR_UNLIKELY;
+#if CONFIG_APP_OTA_RELAY
+            s_ota_target = packet[18];
+#else
+            if (packet[18] != 0) return BLE_ATT_ERR_UNLIKELY;
+#endif
+        }
+#if CONFIG_APP_OTA_RELAY
+        if (s_ota_target)
+            return chip_link_remote_ota_control(packet) ? 0 : BLE_ATT_ERR_UNLIKELY;
+#endif
         return ota_ble_control(packet) == ESP_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
     }
     return BLE_ATT_ERR_UNLIKELY;
@@ -918,6 +939,10 @@ static int ota_data_access(uint16_t conn_handle, uint16_t attr_handle,
     uint8_t packet[OTA_BLE_CHUNK_MAX + 4];
     if (os_mbuf_copydata(ctxt->om, 0, len, packet) != 0)
         return BLE_ATT_ERR_UNLIKELY;
+#if CONFIG_APP_OTA_RELAY
+    if (s_ota_target)
+        return chip_link_remote_ota_data(packet, (uint8_t)len) ? 0 : BLE_ATT_ERR_UNLIKELY;
+#endif
     return ota_ble_data(packet, len) == ESP_OK ? 0 : BLE_ATT_ERR_UNLIKELY;
 }
 #endif
@@ -1094,6 +1119,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             return 0;
         }
         s_conn_handle = event->connect.conn_handle;
+#if CONFIG_APP_OTA_DELIVERY
+        s_ota_target = 0;
+#endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
         trace_reset_session();
 #endif
@@ -1105,6 +1133,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "configuration app disconnected, reason=%d", event->disconnect.reason);
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+#if CONFIG_APP_OTA_DELIVERY
+        s_ota_target = 0;
+#endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
         trace_reset_session();
 #endif
