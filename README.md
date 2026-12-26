@@ -395,6 +395,20 @@ limitations, and verification.
 
 Switching identity requires USB re-enumeration, so XInput temporarily disconnects while passthrough mode is active.
 
+An optional two-wire firmware variant supports up to two compatible physical
+HID report interfaces. Its Native HID page can **opt into the actual attached
+device's VID/PID and USB string identity** only when every selected HID
+interface belongs to the same physical peripheral. Identity data comes from
+the physical USB host, not custom editable identity fields. The output also
+preserves observed HID interface subclass/protocol. Cyclone 2 XInput and
+generic passthrough retain their existing USB identities.
+
+This is a bounded Full-Speed HID compatibility path, **not exact USB-device
+cloning**: bcdDevice, arbitrary non-HID interfaces, manufacturer-specific
+USB requests, alternate settings and bulk/isochronous endpoints are not
+replicated. Manufacturer configuration utilities can require unsupported
+functions. See [Bidirectional UART and USB compatibility](docs/BIDIRECTIONAL-UART.md).
+
 ---
 
 ## Repository layout

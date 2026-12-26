@@ -257,8 +257,10 @@ menu "HID bridge (application configuration)"
             Requires the optional physically wired 2-wire UART link. Uses
             bounded CRC-16 validated descriptor snapshot transfer and raw HID
             input forwarding, independently of the generic HID translator.
-            Does not impersonate VID/PID or promise unsupported multi-interface
-            vendor USB drivers. Build both chips with matching configuration.
+            Supports opt-in HID-only presentation of VID/PID and short USB
+            strings observed from the actually attached physical peripheral.
+            Arbitrary identity overrides and non-HID vendor interfaces are
+            not supported. Build both chips with matching configuration.
 
     config APP_LINK_PROBE_RX
         bool "Link diagnostics: sweep candidate RX pins to find the peer"
