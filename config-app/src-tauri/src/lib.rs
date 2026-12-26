@@ -195,9 +195,10 @@ struct NativeAxisScale {
 }
 
 fn encode_native_axes(scale: &NativeAxisScale) -> Result<[u8; 6], String> {
-    if scale.index >= 3 ||
-        !(25..=400).contains(&scale.x_percent) ||
-        !(25..=400).contains(&scale.y_percent) {
+    if scale.index >= 3
+        || !(25..=400).contains(&scale.x_percent)
+        || !(25..=400).contains(&scale.y_percent)
+    {
         return Err("native HID mouse scale must be 25-400%".to_string());
     }
     let mut packet = [1, scale.index, 0, 0, 0, 0];
@@ -1865,12 +1866,17 @@ async fn read_native_axes(
         return Err("profile index is out of range".to_string());
     }
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     let Some(characteristic) = connection.native_axes.as_ref() else {
         return Ok(None);
     };
     send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
-    let packet = connection.peripheral.read(characteristic).await
+    let packet = connection
+        .peripheral
+        .read(characteristic)
+        .await
         .map_err(|err| format!("cannot read native HID scaling: {err}"))?;
     let value = decode_native_axes(&packet)?;
     if value.index != index {
@@ -1886,25 +1892,44 @@ async fn write_native_axes(
 ) -> Result<(), String> {
     let packet = encode_native_axes(&scale)?;
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
-    let characteristic = connection.native_axes.as_ref()
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let characteristic = connection
+        .native_axes
+        .as_ref()
         .ok_or_else(|| "update the device firmware for native axis scaling".to_string())?;
     send_control(connection, CTRL_SELECT_EDIT, Some(scale.index)).await?;
-    let previous = connection.peripheral.read(characteristic).await
+    let previous = connection
+        .peripheral
+        .read(characteristic)
+        .await
         .map_err(|err| format!("cannot snapshot prior native scaling: {err}"))?;
     decode_native_axes(&previous)?;
     let result: Result<(), String> = async {
-        connection.peripheral.write(characteristic, &packet, WriteType::WithResponse).await
+        connection
+            .peripheral
+            .write(characteristic, &packet, WriteType::WithResponse)
+            .await
             .map_err(|err| format!("cannot write native HID scaling: {err}"))?;
-        let readback = connection.peripheral.read(characteristic).await
+        let readback = connection
+            .peripheral
+            .read(characteristic)
+            .await
             .map_err(|err| format!("cannot verify native HID scaling: {err}"))?;
         if readback != packet {
             return Err("native HID scaling readback differed".to_string());
         }
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(reason) = result {
-        if connection.peripheral.write(characteristic, &previous, WriteType::WithResponse).await.is_err() {
+        if connection
+            .peripheral
+            .write(characteristic, &previous, WriteType::WithResponse)
+            .await
+            .is_err()
+        {
             return Err(format!("{reason}; rollback failed, reconnect and verify"));
         }
         return Err(format!("{reason}; prior native HID scaling restored"));
