@@ -307,7 +307,6 @@ fn decode_native_transition_diagnostics(
     })
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 struct InputTraceStatus {
     enabled: bool,
@@ -337,18 +336,25 @@ fn parse_trace_status(data: &[u8]) -> Result<InputTraceStatus, String> {
     let oldest = u32le(4);
     let next = u32le(8);
     let capacity = u16::from_le_bytes([data[2], data[3]]);
-    if capacity == 0 || capacity > 4096 || next < oldest ||
-       next - oldest > u32::from(capacity) {
+    if capacity == 0 || capacity > 4096 || next < oldest || next - oldest > u32::from(capacity) {
         return Err("device trace status is internally inconsistent".to_string());
     }
     Ok(InputTraceStatus {
         enabled: data[1] == 1,
-        capacity, oldest, next, overwritten: u32le(12),
+        capacity,
+        oldest,
+        next,
+        overwritten: u32le(12),
     })
 }
 fn parse_trace_event(sequence: u32, data: &[u8]) -> Result<InputTraceRecord, String> {
-    if data.len() != 20 || data[0] != 1 || !(1..=2).contains(&data[1]) ||
-       !(1..=3).contains(&data[2]) || data[3] == 0 || data[3] > 12 {
+    if data.len() != 20
+        || data[0] != 1
+        || !(1..=2).contains(&data[1])
+        || !(1..=3).contains(&data[2])
+        || data[3] == 0
+        || data[3] > 12
+    {
         return Err("invalid or unsupported input trace record".to_string());
     }
     Ok(InputTraceRecord {
@@ -360,12 +366,17 @@ fn parse_trace_event(sequence: u32, data: &[u8]) -> Result<InputTraceRecord, Str
     })
 }
 async fn trace_write(connection: &BleConnection, op: u8, argument: u32) -> Result<(), String> {
-    let ch = connection.trace_control.as_ref()
+    let ch = connection
+        .trace_control
+        .as_ref()
         .ok_or_else(|| "update s3pad firmware to use device input tracing".to_string())?;
     let mut cmd = [0u8; 5];
     cmd[0] = op;
     cmd[1..5].copy_from_slice(&argument.to_le_bytes());
-    connection.peripheral.write(ch, &cmd, WriteType::WithResponse).await
+    connection
+        .peripheral
+        .write(ch, &cmd, WriteType::WithResponse)
+        .await
         .map_err(|err| format!("cannot control input trace: {err}"))
 }
 
@@ -967,26 +978,41 @@ async fn read_transport_diagnostics(
     Ok(Some(diagnostics))
 }
 
-
 #[tauri::command]
 async fn get_trace_status(state: State<'_, AppState>) -> Result<Option<InputTraceStatus>, String> {
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     let Some(ch) = connection.trace_control.as_ref() else {
         return Ok(None);
     };
-    let bytes = connection.peripheral.read(ch).await
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
         .map_err(|err| format!("cannot read trace status: {err}"))?;
     Ok(Some(parse_trace_status(&bytes)?))
 }
 
 #[tauri::command]
-async fn set_trace_enabled(enabled: bool, state: State<'_, AppState>) -> Result<InputTraceStatus, String> {
+async fn set_trace_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<InputTraceStatus, String> {
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     trace_write(connection, if enabled { 1 } else { 2 }, 0).await?;
-    let ch = connection.trace_control.as_ref().ok_or_else(|| "trace unsupported".to_string())?;
-    let bytes = connection.peripheral.read(ch).await
+    let ch = connection
+        .trace_control
+        .as_ref()
+        .ok_or_else(|| "trace unsupported".to_string())?;
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
         .map_err(|err| format!("cannot verify trace status: {err}"))?;
     let status = parse_trace_status(&bytes)?;
     if status.enabled != enabled {
@@ -998,10 +1024,18 @@ async fn set_trace_enabled(enabled: bool, state: State<'_, AppState>) -> Result<
 #[tauri::command]
 async fn clear_trace(state: State<'_, AppState>) -> Result<InputTraceStatus, String> {
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     trace_write(connection, 3, 0).await?;
-    let ch = connection.trace_control.as_ref().ok_or_else(|| "trace unsupported".to_string())?;
-    let bytes = connection.peripheral.read(ch).await
+    let ch = connection
+        .trace_control
+        .as_ref()
+        .ok_or_else(|| "trace unsupported".to_string())?;
+    let bytes = connection
+        .peripheral
+        .read(ch)
+        .await
         .map_err(|err| format!("cannot verify cleared trace: {err}"))?;
     let status = parse_trace_status(&bytes)?;
     if status.next != 0 || status.overwritten != 0 {
@@ -1013,12 +1047,21 @@ async fn clear_trace(state: State<'_, AppState>) -> Result<InputTraceStatus, Str
 #[tauri::command]
 async fn read_trace_snapshot(state: State<'_, AppState>) -> Result<InputTraceSnapshot, String> {
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
-    let status_ch = connection.trace_control.as_ref()
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let status_ch = connection
+        .trace_control
+        .as_ref()
         .ok_or_else(|| "the connected firmware does not support input tracing".to_string())?;
-    let record_ch = connection.trace_record.as_ref()
+    let record_ch = connection
+        .trace_record
+        .as_ref()
         .ok_or_else(|| "trace record characteristic not found".to_string())?;
-    let initial = connection.peripheral.read(status_ch).await
+    let initial = connection
+        .peripheral
+        .read(status_ch)
+        .await
         .map_err(|err| format!("cannot read trace status: {err}"))?;
     let status = parse_trace_status(&initial)?;
     if status.enabled {
@@ -1027,7 +1070,10 @@ async fn read_trace_snapshot(state: State<'_, AppState>) -> Result<InputTraceSna
     let mut records = Vec::with_capacity((status.next - status.oldest) as usize);
     for sequence in status.oldest..status.next {
         trace_write(connection, 4, sequence).await?;
-        let bytes = connection.peripheral.read(record_ch).await
+        let bytes = connection
+            .peripheral
+            .read(record_ch)
+            .await
             .map_err(|err| format!("trace record {sequence} could not be read: {err}"))?;
         records.push(parse_trace_event(sequence, &bytes)?);
     }
