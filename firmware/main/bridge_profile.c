@@ -1,4 +1,5 @@
 #include "bridge_profile.h"
+#include "sdkconfig.h"
 #if CONFIG_APP_USB_PROXY
 #include "usb_pad.h"
 #endif
