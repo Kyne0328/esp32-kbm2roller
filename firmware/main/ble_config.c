@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "ble_stack.h"
 #if !CONFIG_APP_LINK_DISABLED
 #include "chip_link.h"
@@ -20,7 +21,6 @@
 #include "host/ble_hs.h"
 #include "host/ble_uuid.h"
 #include "os/os_mbuf.h"
-#include "sdkconfig.h"
 #include "services/gap/ble_svc_gap.h"
 
 static const char *TAG = "ble_config";
