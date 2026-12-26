@@ -37,4 +37,4 @@ jobs:
         run: python3 scripts/check_local_esp_hid.py "firmware/build.${{ matrix.variant }}"
       - name: Validate XInput descriptor
         if: matrix.variant == 's3pad' || matrix.variant == 's3padbc' || matrix.variant == 's3padota'
-        run: python3 scripts/check_xinput_descriptor.py "firmware/build.s3pad"
+        run: python3 scripts/check_xinput_descriptor.py "firmware/build.${{ matrix.variant }}"
