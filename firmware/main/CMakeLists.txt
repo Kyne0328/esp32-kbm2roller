@@ -77,13 +77,9 @@ if(NOT CONFIG_APP_LINK_DISABLED)
     endif()
 endif()
 
-if(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
-    list(APPEND reqs app_update)
-endif()
-
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "."
     REQUIRES ${reqs}
-    PRIV_REQUIRES spi_flash esp_app_format
+    PRIV_REQUIRES spi_flash esp_app_format app_update
 )
