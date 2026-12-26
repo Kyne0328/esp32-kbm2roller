@@ -40,7 +40,9 @@ int main(void)
     o = step(&e, p, 36);
     assert(has(&o, W));
     o = step(&e, p, 240);
-    assert(!has(&o, W));
+    assert(!has(&o, W) && e.active == MOVEMENT_ACTION_NONE);
+    o = step(&e, p, 260);
+    assert(!has(&o, W) && e.active == MOVEMENT_ACTION_NONE);
     p.keys[1] = 0;
     o = step(&e, p, 250);
     assert(e.active == MOVEMENT_ACTION_NONE && has(&o, A));
