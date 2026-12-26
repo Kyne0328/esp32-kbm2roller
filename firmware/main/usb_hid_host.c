@@ -48,15 +48,29 @@ static uint32_t s_total_reports;
 static uint32_t s_unhandled_reports;
 static uint32_t s_transfer_errors;
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
-/* A single HID interface can be represented by the current TinyUSB device
- * class. Multiple physical sources remain supported in GENERIC mode, but a
- * proxy snapshot selects one interface deterministically. */
-static bool s_proxy_selected;
-static uint8_t s_proxy_address, s_proxy_interface;
+/* The native proxy supports up to two independently enumerated HID interfaces.
+ * Every selected interface must pass the bounded report-descriptor validator. */
+#define USB_PROXY_MAX_IFACES 2
+static struct {
+    bool active;
+    uint8_t address, iface;
+} s_proxy_sources[USB_PROXY_MAX_IFACES];
+static int proxy_slot_for(uint8_t address, uint8_t iface)
+{
+    for (int i = 0; i < USB_PROXY_MAX_IFACES; ++i)
+        if (s_proxy_sources[i].active &&
+            s_proxy_sources[i].address == address &&
+            s_proxy_sources[i].iface == iface) return i;
+    return -1;
+}
 static bool proxy_select_iface(hid_host_device_handle_t handle,
                                const hid_host_dev_params_t *params)
 {
-    if (s_proxy_selected) return false;
+    if (proxy_slot_for(params->addr, params->iface_num) >= 0) return true;
+    int slot = -1;
+    for (int i = 0; i < USB_PROXY_MAX_IFACES; ++i)
+        if (!s_proxy_sources[i].active) { slot = i; break; }
+    if (slot < 0) return false;
     size_t n = 0;
     const uint8_t *desc = hid_host_get_report_descriptor(handle, &n);
     if (!desc || n == 0 || n > 1022 ||
@@ -67,20 +81,20 @@ static bool proxy_select_iface(hid_host_device_handle_t handle,
     if (params->sub_class == HID_SUBCLASS_BOOT_INTERFACE &&
         hid_class_request_set_protocol(handle, HID_REPORT_PROTOCOL_REPORT) != ESP_OK)
         return false;
-    if (chip_link_proxy_submit_descriptor(params->addr, params->iface_num,
-                                          desc, (uint16_t)n)) {
-        s_proxy_selected = true;
-        s_proxy_address = params->addr;
-        s_proxy_interface = params->iface_num;
-        ESP_LOGI(TAG, "native HID proxy selected addr=%u iface=%u report descriptor=%u B",
-                 params->addr, params->iface_num, (unsigned)n);
+    if (chip_link_proxy_submit_descriptor((uint8_t)slot, params->addr,
+                                          params->iface_num, desc, (uint16_t)n)) {
+        s_proxy_sources[slot].active = true;
+        s_proxy_sources[slot].address = params->addr;
+        s_proxy_sources[slot].iface = params->iface_num;
+        ESP_LOGI(TAG, "native proxy slot %d: addr=%u iface=%u report map=%u B",
+                 slot, params->addr, params->iface_num, (unsigned)n);
         return true;
     }
     return false;
 }
 static void proxy_choose_survivor(void)
 {
-    for (int i = 0; i < USB_HID_MAX_IFACES && !s_proxy_selected; ++i) {
+    for (int i = 0; i < USB_HID_MAX_IFACES; ++i) {
         iface_t *candidate = &s_ifaces[i];
         if (!candidate->in_use) continue;
         hid_host_dev_params_t params;
@@ -122,8 +136,7 @@ static void host_proxy_control_task(void *arg)
     for (;;) {
         if (xQueueReceive(s_proxy_control_queue, &job, portMAX_DELAY) != pdTRUE)
             continue;
-        if (!s_proxy_selected || job.address != s_proxy_address ||
-            job.iface != s_proxy_interface) continue;
+        if (proxy_slot_for(job.address, job.iface) < 0) continue;
         for (int i = 0; i < USB_HID_MAX_IFACES; ++i) {
             iface_t *device = &s_ifaces[i];
             if (!device->in_use) continue;
@@ -476,8 +489,7 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
 
         __atomic_fetch_add(&s_total_reports, 1, __ATOMIC_RELAXED);
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
-        if (s_proxy_selected && params.addr == s_proxy_address &&
-            params.iface_num == s_proxy_interface &&
+        if (proxy_slot_for(params.addr, params.iface_num) >= 0 &&
             chip_link_mode_is_passthrough()) {
             /* Raw report data, before keyboard/mouse normalization.
              * Explicitly limited to a Full-Speed HID interrupt packet. */
@@ -521,11 +533,11 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
         ESP_LOGW(TAG, "HID disconnected (addr %u iface %u keyboard=%d mouse=%d)",
                  params.addr, params.iface_num, had_keyboard, had_mouse);
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
-        const bool selected = s_proxy_selected &&
-            params.addr == s_proxy_address && params.iface_num == s_proxy_interface;
+        const int slot = proxy_slot_for(params.addr, params.iface_num);
+        const bool selected = slot >= 0;
         if (selected) {
-            chip_link_proxy_submit_detach(params.addr, params.iface_num);
-            s_proxy_selected = false;
+            chip_link_proxy_submit_detach((uint8_t)slot, params.addr, params.iface_num);
+            s_proxy_sources[slot].active = false;
         }
 #endif
         free_iface(iface);
@@ -654,8 +666,7 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
     }
 
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
-    if (!s_proxy_selected && proxy_candidate &&
-        proxy_select_iface(dev, &params)) {
+    if (proxy_candidate && proxy_select_iface(dev, &params)) {
         /* Raw proxy receives the full report layout. Generic parsing remains
          * available only for usages it can actually decode. */
         iface->use_generic = true;
@@ -666,10 +677,10 @@ static void driver_event_cb(hid_host_device_handle_t dev, const hid_host_driver_
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "hid_host_device_start failed: %s", esp_err_to_name(err));
 #if CONFIG_APP_USB_PROXY && CONFIG_APP_LINK_SENDER
-        if (s_proxy_selected && params.addr == s_proxy_address &&
-            params.iface_num == s_proxy_interface) {
-            chip_link_proxy_submit_detach(params.addr, params.iface_num);
-            s_proxy_selected = false;
+        const int slot = proxy_slot_for(params.addr, params.iface_num);
+        if (slot >= 0) {
+            chip_link_proxy_submit_detach((uint8_t)slot, params.addr, params.iface_num);
+            s_proxy_sources[slot].active = false;
         }
 #endif
         free_iface(iface);
