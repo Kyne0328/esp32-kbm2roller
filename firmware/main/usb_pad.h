@@ -30,6 +30,7 @@ typedef struct {
     uint32_t queued_reports;
     uint32_t busy_reports;
     uint32_t transition_overflows;
+    uint32_t source_transition_overflows;
     uint8_t pending_transitions;
     bool mounted;
     bool passthrough;

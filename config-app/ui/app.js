@@ -986,6 +986,13 @@
       $("transport-timeouts").textContent = diagnostics.peer_timeouts.toLocaleString();
       $("transport-queued").textContent = diagnostics.queued_usb_reports.toLocaleString();
       $("transport-busy").textContent = diagnostics.busy_usb_reports.toLocaleString();
+      const transitions = diagnostics.transitions;
+      $("native-source-overflow").textContent =
+        transitions ? transitions.source_overflows.toLocaleString() : "Requires firmware update";
+      $("native-output-overflow").textContent =
+        transitions ? transitions.output_overflows.toLocaleString() : "—";
+      $("native-queue-depth").textContent =
+        transitions ? transitions.pending_transitions.toLocaleString() : "—";
       const host = diagnostics.host;
       $("host-input-state").textContent = !host
         ? "Unsupported firmware" : host.available ? "Reporting" : "Offline / stale";

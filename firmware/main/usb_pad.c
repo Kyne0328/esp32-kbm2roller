@@ -856,9 +856,11 @@ void usb_pad_get_stats(usb_pad_stats_t *out)
     out->busy_reports = s_usb_reports_busy;
 #if CONFIG_APP_USB_PASSTHROUGH
     out->transition_overflows = s_pt_queue.overflows;
+    out->source_transition_overflows = input_state_transition_overflows();
     out->pending_transitions = s_pt_queue.count;
 #else
     out->transition_overflows = 0;
+    out->source_transition_overflows = 0;
     out->pending_transitions = 0;
 #endif
     out->mounted = tud_mounted();

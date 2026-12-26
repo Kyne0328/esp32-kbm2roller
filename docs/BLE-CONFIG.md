@@ -291,3 +291,17 @@ The characteristic is intentionally absent on unsupported firmware. The Windows
 app treats it as optional and disables the Actions binding controls if missing.
 The characteristic configures actions only; it does **not** expose external
 event injection, stored gameplay sequences, or arbitrary HID commands.
+
+## Native keyboard/button transition diagnostics (optional)
+
+Read-only characteristic `f364140d-00b0-4240-ba50-05ca45bf8abc`
+contains a 12-byte little-endian schema v1:
+- 0: version (1), 1: active native HID bit.
+- 2..5: input-source transition FIFO overflow count (u32).
+- 6..9: USB-output transition FIFO overflow count (u32).
+- 10: output transition queue depth (u8), 11: reserved.
+
+The Windows Diagnostics page shows these counters, without exposing raw key
+input or turning the BLE settings link into an input forwarding path. Queue
+overflows explicitly prioritize release/recovery and are not a claim of fully
+lossless delivery under unlimited backpressure.

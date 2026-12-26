@@ -69,6 +69,9 @@ static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
+static ble_uuid128_t s_transition_diag_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x0d, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_action_timing_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0c, 0x14, 0x64, 0xf3);
@@ -734,6 +737,28 @@ static int action_timing_access(uint16_t conn_handle, uint16_t attr_handle,
 }
 #endif
 
+
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+static int transition_diag_access(uint16_t conn_handle, uint16_t attr_handle,
+                                  struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR)
+        return BLE_ATT_ERR_UNLIKELY;
+    usb_pad_stats_t stats;
+    usb_pad_get_stats(&stats);
+    uint8_t data[12] = {1, stats.passthrough ? 1 : 0};
+    const uint32_t dropped[2] = {
+        stats.source_transition_overflows, stats.transition_overflows
+    };
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < 4; ++i)
+            data[2 + k * 4 + i] = (uint8_t)(dropped[k] >> (8 * i));
+    data[10] = stats.pending_transitions;
+    return append_flat(ctxt->om, data, sizeof(data));
+}
+#endif
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -790,6 +815,13 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
                 .access_cb = host_diag_access,
                 .flags = BLE_GATT_CHR_F_READ,
             },
+#if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+            {
+                .uuid = &s_transition_diag_uuid.u,
+                .access_cb = transition_diag_access,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+#endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
             {
                 .uuid = &s_action_keys_uuid.u,

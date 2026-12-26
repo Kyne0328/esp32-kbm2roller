@@ -30,6 +30,7 @@ const DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf3641409_00b0_4240_ba50_05ca45b
 const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_BINDINGS_UUID: Uuid = Uuid::from_u128(0xf364140b_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_TIMING_UUID: Uuid = Uuid::from_u128(0xf364140c_00b0_4240_ba50_05ca45bf8abc);
+const TRANSITION_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140d_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -48,6 +49,7 @@ struct BleConnection {
     radial: Option<Characteristic>,
     diagnostics: Option<Characteristic>,
     host_diagnostics: Option<Characteristic>,
+    transition_diagnostics: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
     action_timing: Option<Characteristic>,
     control: Characteristic,
@@ -280,6 +282,26 @@ fn decode_host_input_diagnostics(data: &[u8]) -> Result<HostInputDiagnostics, St
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
+struct NativeTransitionDiagnostics {
+    active: bool,
+    source_overflows: u32,
+    output_overflows: u32,
+    pending_transitions: u8,
+}
+
+fn decode_native_transition_diagnostics(data: &[u8]) -> Result<NativeTransitionDiagnostics, String> {
+    if data.len() != 12 || data[0] != 1 {
+        return Err("unsupported native transition diagnostics packet".to_string());
+    }
+    Ok(NativeTransitionDiagnostics {
+        active: data[1] & 1 != 0,
+        source_overflows: u32::from_le_bytes([data[2], data[3], data[4], data[5]]),
+        output_overflows: u32::from_le_bytes([data[6], data[7], data[8], data[9]]),
+        pending_transitions: data[10],
+    })
+}
+
 struct TransportDiagnostics {
     link_enabled: bool,
     peer_alive: bool,
@@ -292,6 +314,7 @@ struct TransportDiagnostics {
     queued_usb_reports: u16,
     busy_usb_reports: u16,
     host: Option<HostInputDiagnostics>,
+    transitions: Option<NativeTransitionDiagnostics>,
 }
 
 fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, String> {
@@ -318,6 +341,7 @@ fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, Str
         queued_usb_reports: u16::from_le_bytes([data[16], data[17]]),
         busy_usb_reports: u16::from_le_bytes([data[18], data[19]]),
         host: None,
+        transitions: None,
     })
 }
 
@@ -749,6 +773,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == ACTION_BINDINGS_UUID),
+        transition_diagnostics: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == TRANSITION_DIAGNOSTICS_UUID),
         action_timing: peripheral
             .characteristics()
             .into_iter()
@@ -851,6 +879,14 @@ async fn read_transport_diagnostics(
             .await
             .map_err(|err| format!("cannot read physical USB host diagnostics: {err}"))?;
         diagnostics.host = Some(decode_host_input_diagnostics(&host_payload)?);
+    }
+    if let Some(transition_characteristic) = connection.transition_diagnostics.as_ref() {
+        let transition_packet = connection
+            .peripheral
+            .read(transition_characteristic)
+            .await
+            .map_err(|err| format!("cannot read native input transition counters: {err}"))?;
+        diagnostics.transitions = Some(decode_native_transition_diagnostics(&transition_packet)?);
     }
     Ok(Some(diagnostics))
 }
