@@ -294,8 +294,8 @@
         <div class="view-heading">
           <div>
             <p class="eyebrow">Native keyboard / mouse</p>
-            <h2 id="actions-title">Movement actions</h2>
-            <p>Choose a convenient activation key or mouse side button for each action. Tap Strafe still needs physical A or D for lateral movement. Bindings follow the selected profile and apply live.</p>
+            <h2 id="actions-title">Movement &amp; utility actions</h2>
+            <p>Nearby-key defaults: Superglide C, Mantle X, Turbo Loot E, Spam Inspect N, Armour Swap G. All triggers are rebindable per profile. Tap Strafe still requires physical A or D.</p>
           </div>
           <button id="reset-actions" class="text-button" type="button" disabled>Reset action keys</button>
         </div>
@@ -303,7 +303,7 @@
           <div>
             <span class="panel-kicker">Native HID mode only</span>
             <h3>Movement action controls</h3>
-            <p>Use Ctrl+Alt+G to switch the USB output to native keyboard/mouse. Each action has one customizable trigger. For Tap Strafe, hold A or D while using its trigger.</p>
+            <p>Use Ctrl+Alt+G for native HID. Each action has one configurable trigger. All actions are manually activated; the bridge does not detect game context, inventory state, or enemy position. Tap Strafe additionally requires held physical A/D.</p>
           </div>
           <label class="switch">
             <input id="actions-master" type="checkbox" disabled />
@@ -362,6 +362,56 @@
               <label for="action-mantle-gap"><strong>Mantle second-jump gap</strong><small>Time between the jump presses</small></label>
               <output id="action-mantle-gap-value" for="action-mantle-gap">—</output>
               <input id="action-mantle-gap" class="range action-timing-input" type="range" min="2" max="150" step="1" disabled />
+            </div>
+          </div>
+        </article>
+        <article class="panel action-timing-panel">
+          <div class="panel-heading"><div>
+            <span class="panel-kicker">Bridge and utility actions · Device-backed</span>
+            <h3>Advanced action timing</h3>
+            <p>Adjust separate bridge, Yuki, RAF, loot, inspect, finisher and armour-swap intervals. Game context and item selection remain manual.</p>
+          </div></div>
+          <p id="action-extra-support" class="field-hint" role="status">Requires expanded action firmware.</p>
+          <div class="action-timing-grid">
+            <div class="action-timing-field">
+              <label for="extra-bridge-step"><strong>Bridge phase duration</strong><small>Duration of each directional bridge stage</small></label>
+              <output id="extra-bridge-step-value" for="extra-bridge-step">—</output>
+              <input id="extra-bridge-step" class="range action-extra-input" type="range" min="5" max="250" step="1" value="35" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-yuki-step"><strong>Yuki preset phase</strong><small>Duration of each Yuki phase</small></label>
+              <output id="extra-yuki-step-value" for="extra-yuki-step">—</output>
+              <input id="extra-yuki-step" class="range action-extra-input" type="range" min="5" max="250" step="1" value="40" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-raf-step"><strong>RAF phase duration</strong><small>Duration of each RAF alternation</small></label>
+              <output id="extra-raf-step-value" for="extra-raf-step">—</output>
+              <input id="extra-raf-step" class="range action-extra-input" type="range" min="5" max="250" step="1" value="45" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-loot-cadence"><strong>Loot cadence</strong><small>Repeat interval for interact</small></label>
+              <output id="extra-loot-cadence-value" for="extra-loot-cadence">—</output>
+              <input id="extra-loot-cadence" class="range action-extra-input" type="range" min="30" max="500" step="1" value="100" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-inspect-cadence"><strong>Inspect cadence</strong><small>Repeat interval for inspect</small></label>
+              <output id="extra-inspect-cadence-value" for="extra-inspect-cadence">—</output>
+              <input id="extra-inspect-cadence" class="range action-extra-input" type="range" min="30" max="500" step="1" value="100" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-finisher-hold"><strong>Finisher hold</strong><small>Duration of contextual interact hold</small></label>
+              <output id="extra-finisher-hold-value" for="extra-finisher-hold">—</output>
+              <input id="extra-finisher-hold" class="range action-extra-input" type="range" min="100" max="1500" step="1" value="500" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-armour-step"><strong>Armour swap stage</strong><small>Duration of menu/interact stage</small></label>
+              <output id="extra-armour-step-value" for="extra-armour-step">—</output>
+              <input id="extra-armour-step" class="range action-extra-input" type="range" min="20" max="400" step="1" value="70" disabled />
+            </div>
+            <div class="action-timing-field">
+              <label for="extra-utility-press"><strong>Utility input press</strong><small>Tap length; shorter than both cadences</small></label>
+              <output id="extra-utility-press-value" for="extra-utility-press">—</output>
+              <input id="extra-utility-press" class="range action-extra-input" type="range" min="2" max="90" step="1" value="20" disabled />
             </div>
           </div>
         </article>

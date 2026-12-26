@@ -15,15 +15,39 @@
     "Mouse 1", "Mouse 2", "Mouse 3", "Mouse 4", "Mouse 5",
     "Space", "Left Shift", "Left Ctrl", "E", "Q", "R", "F", "Tab", "Esc"
   ];
-  const ACTION_NAMES = ["Tap Strafe", "Neo Strafe", "Bunny Hop", "Superglide", "Mantle Jump"];
+  const ACTION_NAMES = [
+    "Tap Strafe", "Neo Strafe", "Bunny Hop", "Superglide", "Mantle Jump",
+    "A ↔ D Bridge", "W ↔ S Bridge", "Yuki preset", "RAF preset",
+    "Turbo Loot", "Spam Inspect", "Finisher", "Armour Swap"
+  ];
   const ACTION_DETAILS = [
     "Hold A/D + assigned key · forward pulses",
     "Eight-direction movement · hold key",
     "Repeated jump pulses · hold key",
     "Jump / crouch timing · tap once",
-    "Mantle-cancel / jump sequence · tap once"
+    "Mantle-cancel / jump sequence · tap once",
+    "Alternating five-phase lateral direction transition · tap once",
+    "Alternating five-phase forward/back direction transition · tap once",
+    "Three-phase airborne direction preset · tap once; no game-state sensing",
+    "Forward-biased alternating strafe + jump pulses · hold key",
+    "Repeat interact while held · manual aiming",
+    "Repeat the inspect input while held",
+    "Hold interact for configured duration · manual target",
+    "Open/interact + click current cursor target · manual placement required"
   ];
-  const DEFAULT_ACTION_BINDINGS = [0x3f, 0x40, 0x41, 0x42, 0x43];
+  const DEFAULT_ACTION_BINDINGS = [
+    0x81, 0x80, 0x1d, 0x06, 0x1b, 0x14, 0x17, 0x19, 0x05, 0x08, 0x11, 0x09, 0x0a
+  ];
+  const EXTRA_TIMING_FIELDS = [
+    {id:"extra-bridge-step",field:"bridge_step_ms",min:5,max:250},
+    {id:"extra-yuki-step",field:"yuki_step_ms",min:5,max:250},
+    {id:"extra-raf-step",field:"raf_step_ms",min:5,max:250},
+    {id:"extra-loot-cadence",field:"loot_cadence_ms",min:30,max:500},
+    {id:"extra-inspect-cadence",field:"inspect_cadence_ms",min:30,max:500},
+    {id:"extra-finisher-hold",field:"finisher_hold_ms",min:100,max:1500},
+    {id:"extra-armour-step",field:"armour_step_ms",min:20,max:400},
+    {id:"extra-utility-press",field:"utility_press_ms",min:2,max:90}
+  ];
   const ACTION_TIMING_FIELDS = [{"id":"action-tap-pulse","field":"tap_pulse_ms","min":2,"max":100},{"id":"action-tap-duration","field":"tap_duration_ms","min":50,"max":500},{"id":"action-neo-step","field":"neo_step_ms","min":5,"max":250},{"id":"action-bunny-period","field":"bunny_period_ms","min":40,"max":500},{"id":"action-bunny-down","field":"bunny_down_ms","min":2,"max":30},{"id":"action-super-stagger","field":"super_stagger_ms","min":1,"max":25},{"id":"action-super-hold","field":"super_hold_ms","min":30,"max":120},{"id":"action-mantle-gap","field":"mantle_jump_gap_ms","min":2,"max":150}];
 
   const BUTTON_NAMES = [
@@ -38,6 +62,7 @@
     profile: null,
     actions: null,
     actionTiming: null,
+    extraTiming: null,
     nativeAxes: null,
     captureAction: null,
     selectedProfile: 1,
@@ -58,6 +83,7 @@
     writeRevision: 0,
     actionWriteRevision: 0,
     timingWriteRevision: 0,
+    extraWriteRevision: 0,
     nativeAxesWriteRevision: 0,
     toastTimer: null
   };
@@ -195,7 +221,8 @@
   function renderActionBindings() {
     const supported = Boolean(state.connected && state.actions);
     $("actions-support").textContent = supported
-      ? (PROFILE_NAMES[state.selectedProfile] + " profile · one customizable trigger per action · native HID only")
+      ? (PROFILE_NAMES[state.selectedProfile] + " profile · " + state.actions.bindings.length +
+        " independent actions · native HID only")
       : state.connected
         ? "This firmware does not expose movement-action bindings. Update the s3pad firmware."
         : "Connect a compatible s3pad to edit action keys.";
@@ -205,7 +232,7 @@
 
     const list = $("action-bindings-list");
     list.replaceChildren();
-    ACTION_NAMES.forEach((name, index) => {
+    ACTION_NAMES.slice(0, supported ? state.actions.bindings.length : ACTION_NAMES.length).forEach((name, index) => {
       const article = document.createElement("article");
       article.className = "action-binding panel";
       const label = document.createElement("div");
@@ -380,6 +407,74 @@
     renderActionTiming();
   }
 
+
+  function renderExtraTiming() {
+    const supported = Boolean(state.connected && state.extraTiming &&
+      state.actions?.bindings?.length === ACTION_NAMES.length);
+    $("action-extra-support").textContent = supported
+      ? PROFILE_NAMES[state.selectedProfile] + " profile · applies live; Save to device persists"
+      : state.connected ? "Expanded timing requires updated s3pad firmware."
+        : "Connect a compatible s3pad to edit utility and bridge timing.";
+    for (const item of EXTRA_TIMING_FIELDS) {
+      const control = $(item.id);
+      const current = state.extraTiming?.[item.field];
+      control.disabled = !supported;
+      if (current !== undefined) control.value = String(current);
+      $(item.id + "-value").textContent = current === undefined ? "—" : current + " ms";
+    }
+  }
+
+  function enqueueExtraWrite(timing) {
+    const epoch = state.writeEpoch;
+    const revision = ++state.extraWriteRevision;
+    const snapshot = { ...timing };
+    const operation = state.writeChain.then(async () => {
+      if (!state.connected || epoch !== state.writeEpoch ||
+          revision !== state.extraWriteRevision) return false;
+      await invoke("write_action_extra_timing", { timing: snapshot });
+      if (epoch !== state.writeEpoch) return false;
+      state.unsaved = true;
+      updateConnectionUi();
+      return true;
+    });
+    state.writeChain = operation.catch(() => {});
+    return operation;
+  }
+
+  function wireExtraTiming() {
+    for (const item of EXTRA_TIMING_FIELDS) {
+      $(item.id).addEventListener("input", () => {
+        $(item.id + "-value").textContent = $(item.id).value + " ms";
+      });
+      $(item.id).addEventListener("change", async () => {
+        if (!state.extraTiming) return;
+        const previous = { ...state.extraTiming };
+        const value = Number($(item.id).value);
+        if (!Number.isInteger(value) || value < item.min || value > item.max) {
+          renderExtraTiming();
+          return;
+        }
+        const next = { ...state.extraTiming, [item.field]: value };
+        if (next.utility_press_ms >= next.loot_cadence_ms ||
+            next.utility_press_ms >= next.inspect_cadence_ms) {
+          showToast("Press duration must be shorter than loot and inspect cadence.", true);
+          renderExtraTiming();
+          return;
+        }
+        state.extraTiming = next;
+        try {
+          await enqueueExtraWrite(next);
+          showToast("Additional action timing updated. Save to device to persist.");
+        } catch (error) {
+          if (state.extraTiming?.index === previous.index) state.extraTiming = previous;
+          showToast(errorMessage(error), true);
+        }
+        renderExtraTiming();
+      });
+    }
+    renderExtraTiming();
+  }
+
   function wireActionBindings() {
     renderActionBindings();
     $("actions-master").addEventListener("change", async (event) => {
@@ -399,11 +494,11 @@
     $("reset-actions").addEventListener("click", async () => {
       if (!state.actions) return;
       const previous = { ...state.actions, bindings: state.actions.bindings.slice() };
-      state.actions = { ...state.actions, enabled: true, bindings: DEFAULT_ACTION_BINDINGS.slice() };
+      state.actions = { ...state.actions, enabled: true, bindings: DEFAULT_ACTION_BINDINGS.slice(0, state.actions.bindings.length) };
       renderActionBindings();
       try {
         await enqueueActionWrite(state.actions);
-        showToast("Default F6–F10 bindings applied. Save to device to persist.");
+        showToast("Nearby-key defaults applied (Superglide = C). Save to device to persist.");
       } catch (error) {
         state.actions = previous;
         renderActionBindings();
@@ -468,6 +563,7 @@
     $("lab-import").disabled = !state.connected || !state.profile;
     renderActionBindings();
     renderActionTiming();
+    renderExtraTiming();
     renderNativeAxes();
     renderProfileBackup();
     renderNativeProxy();
@@ -522,6 +618,7 @@
       : "Requires firmware / BLE config v4";
     /* Generic form enabling above must not override characteristic support. */
     renderActionTiming();
+    renderExtraTiming();
     renderNativeAxes();
   }
 
@@ -809,6 +906,7 @@
       state.profile = profile;
       state.actions = await invoke("read_action_bindings", { index });
       state.actionTiming = await invoke("read_action_timing", { index });
+      state.extraTiming = await invoke("read_action_extra_timing", { index });
       state.nativeAxes = await invoke("read_native_axes", { index });
       state.captureAction = null;
       state.selectedProfile = index;
@@ -851,6 +949,7 @@
       state.profile = null;
       state.actions = null;
       state.actionTiming = null;
+      state.extraTiming = null;
       state.nativeAxes = null;
       updateConnectionUi();
     } finally {
@@ -874,6 +973,7 @@
     state.actions = null;
     state.timelineStatus = null;
       state.actionTiming = null;
+      state.extraTiming = null;
     state.captureAction = null;
     state.unsaved = false;
     updateConnectionUi();
@@ -1575,6 +1675,7 @@
       actions: state.actions
         ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
       actionTiming: state.actionTiming ? { ...state.actionTiming } : null,
+      extraTiming: state.extraTiming ? { ...state.extraTiming } : null,
       nativeAxes: state.nativeAxes ? { ...state.nativeAxes } : null
     };
     if (bundle.profile.index !== state.selectedProfile)
@@ -1603,22 +1704,30 @@
                  bindings: raw.profile.bindings.slice() },
       actions: state.actions,
       timing: state.actionTiming,
+      extra: state.extraTiming,
       nativeAxes: state.nativeAxes,
       haveActions: false,
       haveTiming: false,
+      haveExtra: false,
       haveNativeAxes: false
     };
     if (raw.actions !== null && raw.actions !== undefined) {
       if (!state.actions || !Array.isArray(raw.actions.bindings) ||
-          raw.actions.bindings.length !== 5 ||
+          (raw.actions.bindings.length !== state.actions.bindings.length &&
+           raw.actions.bindings.length !== 5) ||
           !raw.actions.bindings.every(validActionCode) ||
           typeof raw.actions.enabled !== "boolean")
         throw Error("Unsupported or invalid movement action bindings.");
       const bound = raw.actions.bindings.filter(x => x !== 0);
       if (new Set(bound).size !== bound.length)
         throw Error("An action activation key is assigned more than once.");
+      const importedBindings = raw.actions.bindings.slice();
+      if (importedBindings.length === 5 && state.actions.bindings.length > 5) {
+        const extras = DEFAULT_ACTION_BINDINGS.slice(5);
+        for (const k of extras) importedBindings.push(k && importedBindings.includes(k) ? 0 : k);
+      }
       next.actions = { ...raw.actions, index: state.selectedProfile,
-                       bindings: raw.actions.bindings.slice() };
+                       bindings: importedBindings };
       next.haveActions = true;
     }
     if (raw.actionTiming !== null && raw.actionTiming !== undefined) {
@@ -1631,6 +1740,20 @@
       }
       next.timing = { ...raw.actionTiming, index: state.selectedProfile };
       next.haveTiming = true;
+    }
+    if (raw.extraTiming !== null && raw.extraTiming !== undefined) {
+      if (!state.extraTiming || typeof raw.extraTiming !== "object")
+        throw Error("Connected firmware does not support expanded action timing.");
+      for (const {field,min,max} of EXTRA_TIMING_FIELDS) {
+        const value = raw.extraTiming[field];
+        if (!Number.isInteger(value) || value < min || value > max)
+          throw Error("Invalid extra timing field: " + field);
+      }
+      if (raw.extraTiming.utility_press_ms >= raw.extraTiming.loot_cadence_ms ||
+          raw.extraTiming.utility_press_ms >= raw.extraTiming.inspect_cadence_ms)
+        throw Error("Utility press duration must be shorter than repeat cadence.");
+      next.extra = { ...raw.extraTiming, index: state.selectedProfile };
+      next.haveExtra = true;
     }
     if (raw.nativeAxes !== null && raw.nativeAxes !== undefined) {
       if (!state.nativeAxes || typeof raw.nativeAxes !== "object" ||
@@ -1654,10 +1777,11 @@
       profile: { ...state.profile, bindings: state.profile.bindings.slice() },
       actions: state.actions ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
       timing: state.actionTiming ? { ...state.actionTiming } : null,
+      extra: state.extraTiming ? { ...state.extraTiming } : null,
       nativeAxes: state.nativeAxes ? { ...state.nativeAxes } : null
     };
     let profileWritten = false, actionsWritten = false, timingWritten = false;
-    let nativeAxesWritten = false;
+    let extraWritten = false, nativeAxesWritten = false;
     try {
       await invoke("write_profile", { profile: next.profile });
       profileWritten = true;
@@ -1669,6 +1793,10 @@
         await invoke("write_action_timing", { timing: next.timing });
         timingWritten = true;
       }
+      if (next.haveExtra) {
+        await invoke("write_action_extra_timing", { timing: next.extra });
+        extraWritten = true;
+      }
       if (next.haveNativeAxes) {
         await invoke("write_native_axes", { scale: next.nativeAxes });
         nativeAxesWritten = true;
@@ -1677,11 +1805,13 @@
       state.profile = next.profile;
       state.actions = next.actions;
       state.actionTiming = next.timing;
+      state.extraTiming = next.extra;
       state.nativeAxes = next.nativeAxes;
       state.unsaved = true;
       syncProfileToForm();
       renderActionBindings();
       renderActionTiming();
+      renderExtraTiming();
       renderNativeAxes();
       updateConnectionUi();
       showToast("Profile imported live. Save to device to persist.");
@@ -1690,6 +1820,7 @@
       if (epoch === state.writeEpoch) {
         for (const [written, command, value] of [
           [nativeAxesWritten, "write_native_axes", {scale: before.nativeAxes}],
+          [extraWritten, "write_action_extra_timing", {timing: before.extra}],
           [timingWritten, "write_action_timing", {timing: before.timing}],
           [actionsWritten, "write_action_bindings", {actions: before.actions}],
           [profileWritten, "write_profile", {profile: before.profile}]
@@ -1700,10 +1831,12 @@
         state.profile = before.profile;
         state.actions = before.actions;
         state.actionTiming = before.timing;
+        state.extraTiming = before.extra;
         state.nativeAxes = before.nativeAxes;
         syncProfileToForm();
         renderActionBindings();
         renderActionTiming();
+        renderExtraTiming();
         renderNativeAxes();
         updateConnectionUi();
       }
@@ -1753,6 +1886,7 @@
     wireLab();
     wireActionBindings();
     wireActionTiming();
+    wireExtraTiming();
     wireNativeAxes();
     wireProfileBackup();
     wireTrace();
@@ -1876,10 +2010,12 @@
         state.profile = await invoke("reset_profile", { index: state.selectedProfile });
         state.actions = await invoke("read_action_bindings", { index: state.selectedProfile });
         state.actionTiming = await invoke("read_action_timing", { index: state.selectedProfile });
+        state.extraTiming = await invoke("read_action_extra_timing", { index: state.selectedProfile });
         state.nativeAxes = await invoke("read_native_axes", { index: state.selectedProfile });
         renderNativeAxes();
         renderActionBindings();
         renderActionTiming();
+        renderExtraTiming();
         state.info = await invoke("get_bridge_info");
         state.unsaved = false;
         syncProfileToForm();
@@ -1922,6 +2058,7 @@
       state.profile = null;
       state.actions = null;
       state.actionTiming = null;
+      state.extraTiming = null;
       state.captureAction = null;
       state.unsaved = false;
       updateConnectionUi();

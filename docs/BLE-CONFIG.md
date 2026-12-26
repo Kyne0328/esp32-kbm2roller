@@ -328,3 +328,18 @@ The counters are incremented on HID and XInput endpoint transfer-completion
 callbacks. They are not report-enqueue counters, USB poll rates, synchronized
 host-to-device latencies, or evidence that a Windows application processed
 the reports. Counts cover multiple output interfaces and USB sessions.
+
+
+## Expanded native action protocol
+
+The original characteristic `f364140b` remains a v1 eight-byte packet
+`[1, profile, enabled, 5 bindings]` for old clients. The preferred v2 characteristic
+`f3641417` is 16 bytes: `[2, profile, enabled, 13 bindings]`, ordered as
+Tap, Neo, Bunny, Superglide, Mantle, A/D bridge, W/S bridge, Yuki, RAF,
+Turbo Loot, Spam Inspect, Finisher, Armour Swap. All bindings validate for
+unique non-reserved HID usages; Mouse4 and Mouse5 are `0x80` and `0x81`.
+
+Extra timing characteristic `f3641418` (v1, 18 bytes) contains profile
+and eight LE16 timings: bridge, Yuki, RAF, loot cadence, inspect cadence,
+finisher hold, armour stage, utility press. Writes require encrypted BLE.
+The original 8-field action timing characteristic remains separate.
