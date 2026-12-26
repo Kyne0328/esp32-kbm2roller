@@ -15,6 +15,15 @@
     "Mouse 1", "Mouse 2", "Mouse 3", "Mouse 4", "Mouse 5",
     "Space", "Left Shift", "Left Ctrl", "E", "Q", "R", "F", "Tab", "Esc"
   ];
+  const ACTION_NAMES = ["Tap Strafe", "Neo Strafe", "Bunny Hop", "Superglide", "Mantle Jump"];
+  const ACTION_DETAILS = [
+    "Forward input pulses · hold key",
+    "Eight-direction movement · hold key",
+    "Repeated jump pulses · hold key",
+    "Jump / crouch timing · tap once",
+    "Mantle-cancel / jump sequence · tap once"
+  ];
+  const DEFAULT_ACTION_BINDINGS = [0x3f, 0x40, 0x41, 0x42, 0x43];
   const BUTTON_NAMES = [
     "Disabled", "RT", "LT", "R3", "A", "L3", "B", "X", "Y", "LB", "RB", "View", "Menu"
   ];
@@ -25,6 +34,8 @@
     deviceName: "",
     info: null,
     profile: null,
+    actions: null,
+    captureAction: null,
     selectedProfile: 1,
     telemetry: null,
     diagnosticsPending: false,
@@ -34,6 +45,7 @@
     writeChain: Promise.resolve(),
     writeEpoch: 0,
     writeRevision: 0,
+    actionWriteRevision: 0,
     toastTimer: null
   };
 
@@ -135,6 +147,204 @@
     });
   }
 
+
+  function actionLabel(code) {
+    if (!code) return "Unbound";
+    if (code === 0x80) return "MOUSE4";
+    if (code === 0x81) return "MOUSE5";
+    if (code >= 0x04 && code <= 0x1d) return String.fromCharCode(65 + code - 0x04);
+    if (code >= 0x1e && code <= 0x27) return "1234567890"[code - 0x1e];
+    if (code >= 0x3a && code <= 0x45) return "F" + (code - 0x39);
+    return ({
+      0x28: "Enter", 0x2b: "Tab", 0x2d: "-", 0x2e: "=",
+      0x35: "Backtick", 0x4f: "Right", 0x50: "Left",
+      0x51: "Down", 0x52: "Up"
+    })[code] || ("HID " + code);
+  }
+
+  function codeFromKeyboard(code) {
+    if (/^Key[A-Z]$/.test(code)) return 0x04 + code.charCodeAt(3) - 65;
+    if (/^Digit[0-9]$/.test(code)) return 0x1e + "1234567890".indexOf(code[5]);
+    if (/^F([1-9]|1[0-2])$/.test(code)) return 0x39 + Number(code.slice(1));
+    return ({
+      Enter: 0x28, Tab: 0x2b, Minus: 0x2d, Equal: 0x2e,
+      Backquote: 0x35, ArrowRight: 0x4f, ArrowLeft: 0x50,
+      ArrowDown: 0x51, ArrowUp: 0x52
+    })[code] ?? null;
+  }
+
+  function validActionCode(code) {
+    if (code === 0 || code === 0x80 || code === 0x81) return true;
+    return code >= 4 && code <= 0x52 &&
+      ![0x04, 0x07, 0x16, 0x1a, 0x29, 0x2c].includes(code);
+  }
+
+  function renderActionBindings() {
+    const supported = Boolean(state.connected && state.actions);
+    $("actions-support").textContent = supported
+      ? (PROFILE_NAMES[state.selectedProfile] + " profile · one-button activation · native HID only")
+      : state.connected
+        ? "This firmware does not expose movement-action bindings. Update the s3pad firmware."
+        : "Connect a compatible s3pad to edit action keys.";
+    $("actions-master").disabled = !supported;
+    $("actions-master").checked = supported ? state.actions.enabled : false;
+    $("reset-actions").disabled = !supported;
+
+    const list = $("action-bindings-list");
+    list.replaceChildren();
+    ACTION_NAMES.forEach((name, index) => {
+      const article = document.createElement("article");
+      article.className = "action-binding panel";
+      const label = document.createElement("div");
+      label.className = "action-copy";
+      const title = document.createElement("strong");
+      title.textContent = name;
+      const detail = document.createElement("small");
+      detail.textContent = ACTION_DETAILS[index];
+      label.append(title, detail);
+
+      const bind = document.createElement("div");
+      bind.className = "action-bind-controls";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "action-bind";
+      button.disabled = !supported;
+      button.dataset.actionIndex = String(index);
+      button.textContent = state.captureAction === index ? "Press a key…" :
+        supported ? actionLabel(state.actions.bindings[index]) : "—";
+      button.setAttribute("aria-label", "Bind " + name + ": " + button.textContent);
+      button.addEventListener("click", () => {
+        if (!state.actions) return;
+        state.captureAction = state.captureAction === index ? null : index;
+        renderActionBindings();
+      });
+      bind.append(button);
+
+      if (state.captureAction === index) {
+        const options = document.createElement("div");
+        options.className = "action-quickbinds";
+        for (const [code, text] of [[0x80, "MOUSE4"], [0x81, "MOUSE5"], [0, "Clear"]]) {
+          const quick = document.createElement("button");
+          quick.type = "button";
+          quick.textContent = text;
+          quick.addEventListener("click", () => { void updateActionBinding(index, code); });
+          options.append(quick);
+        }
+        bind.append(options);
+      }
+      article.append(label, bind);
+      list.append(article);
+    });
+  }
+
+  function enqueueActionWrite(next) {
+    const epoch = state.writeEpoch;
+    const revision = ++state.actionWriteRevision;
+    const snapshot = { ...next, bindings: next.bindings.slice() };
+    const operation = state.writeChain.then(async () => {
+      if (!state.connected || epoch !== state.writeEpoch ||
+          revision !== state.actionWriteRevision) return false;
+      await invoke("write_action_bindings", { actions: snapshot });
+      if (epoch !== state.writeEpoch) return false;
+      state.unsaved = true;
+      updateConnectionUi();
+      return true;
+    });
+    state.writeChain = operation.catch(() => {});
+    return operation;
+  }
+
+  async function updateActionBinding(index, code) {
+    if (!state.actions || !validActionCode(code)) {
+      showToast("That key is reserved or unsupported. Choose another single key.", true);
+      return;
+    }
+    if (code !== 0 && state.actions.bindings.some((value, i) => i !== index && value === code)) {
+      showToast(actionLabel(code) + " is already assigned to another action.", true);
+      return;
+    }
+    const previous = { ...state.actions, bindings: state.actions.bindings.slice() };
+    state.actions.bindings[index] = code;
+    state.captureAction = null;
+    renderActionBindings();
+    try {
+      await enqueueActionWrite(state.actions);
+      showToast(ACTION_NAMES[index] + " bound to " + actionLabel(code) + ".");
+    } catch (error) {
+      if (state.actions?.index === previous.index) state.actions = previous;
+      renderActionBindings();
+      showToast(errorMessage(error), true);
+    }
+  }
+
+  function wireActionBindings() {
+    renderActionBindings();
+    $("actions-master").addEventListener("change", async (event) => {
+      if (!state.actions) return;
+      const previous = { ...state.actions, bindings: state.actions.bindings.slice() };
+      state.actions.enabled = event.target.checked;
+      try {
+        await enqueueActionWrite(state.actions);
+        showToast(state.actions.enabled ? "Movement actions enabled." : "Movement actions disabled.");
+      } catch (error) {
+        state.actions = previous;
+        showToast(errorMessage(error), true);
+      }
+      renderActionBindings();
+    });
+
+    $("reset-actions").addEventListener("click", async () => {
+      if (!state.actions) return;
+      const previous = { ...state.actions, bindings: state.actions.bindings.slice() };
+      state.actions = { ...state.actions, enabled: true, bindings: DEFAULT_ACTION_BINDINGS.slice() };
+      renderActionBindings();
+      try {
+        await enqueueActionWrite(state.actions);
+        showToast("Default F6–F10 bindings applied. Save to device to persist.");
+      } catch (error) {
+        state.actions = previous;
+        renderActionBindings();
+        showToast(errorMessage(error), true);
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (state.captureAction === null) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.key === "Escape") {
+        state.captureAction = null;
+        renderActionBindings();
+        return;
+      }
+      if (event.key === "Backspace" || event.key === "Delete") {
+        void updateActionBinding(state.captureAction, 0);
+        return;
+      }
+      if (event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
+          ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+      const code = codeFromKeyboard(event.code);
+      if (code === null) {
+        showToast("Use a letter, number, F-key, or supported navigation key.", true);
+        return;
+      }
+      void updateActionBinding(state.captureAction, code);
+    }, true);
+
+    document.addEventListener("pointerdown", (event) => {
+      if (state.captureAction === null || (event.button !== 3 && event.button !== 4)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void updateActionBinding(state.captureAction, event.button === 3 ? 0x80 : 0x81);
+    }, true);
+    window.addEventListener("blur", () => {
+      if (state.captureAction !== null) {
+        state.captureAction = null;
+        renderActionBindings();
+      }
+    });
+  }
+
   function updateConnectionUi() {
     const card = $("connection-card");
     card.classList.toggle("is-connected", state.connected);
@@ -150,6 +360,7 @@
     $("activate-profile").disabled = !state.connected || state.info?.active_profile === state.selectedProfile;
     $("reset-profile").disabled = !state.connected;
     $("lab-import").disabled = !state.connected || !state.profile;
+    renderActionBindings();
 
     if (!state.connected) {
       $("live-state").textContent = state.connecting ? "Connecting…" : "Not connected";
@@ -469,6 +680,8 @@
       setBusy(`Loading ${PROFILE_NAMES[index]}…`);
       const profile = await invoke("read_profile", { index });
       state.profile = profile;
+      state.actions = await invoke("read_action_bindings", { index });
+      state.captureAction = null;
       state.selectedProfile = index;
       syncProfileToForm();
       updateProfileTabs();
@@ -507,6 +720,7 @@
       state.connected = false;
       state.info = null;
       state.profile = null;
+      state.actions = null;
       updateConnectionUi();
     } finally {
       state.connecting = false;
@@ -526,6 +740,8 @@
     state.connected = false;
     state.info = null;
     state.profile = null;
+    state.actions = null;
+    state.captureAction = null;
     state.unsaved = false;
     updateConnectionUi();
     updateInfoUi();
@@ -763,6 +979,7 @@
   function wireUi() {
     buildMappings();
     wireLab();
+    wireActionBindings();
     updateCurve();
 
     qsa(".nav-item").forEach((button) => {
@@ -771,6 +988,10 @@
         qsa(".view").forEach((view) => view.classList.remove("is-visible"));
         $(`view-${button.dataset.view}`).classList.add("is-visible");
         if (button.dataset.view === "diagnostics") refreshTransportDiagnostics();
+        if (button.dataset.view !== "actions") {
+          state.captureAction = null;
+          renderActionBindings();
+        }
       });
     });
 
@@ -834,6 +1055,7 @@
     $("save-profile").addEventListener("click", async () => {
       try {
         await flushLiveWrite();
+        await state.writeChain;
         state.info = await invoke("save_profiles");
         state.unsaved = false;
         updateConnectionUi();
@@ -865,7 +1087,10 @@
       try {
         clearTimeout(state.liveWriteTimer);
         state.liveWriteTimer = null;
+        await state.writeChain;
         state.profile = await invoke("reset_profile", { index: state.selectedProfile });
+        state.actions = await invoke("read_action_bindings", { index: state.selectedProfile });
+        renderActionBindings();
         state.info = await invoke("get_bridge_info");
         state.unsaved = false;
         syncProfileToForm();
@@ -897,6 +1122,8 @@
       state.connecting = false;
       state.info = null;
       state.profile = null;
+      state.actions = null;
+      state.captureAction = null;
       state.unsaved = false;
       updateConnectionUi();
       updateInfoUi();
