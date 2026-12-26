@@ -388,7 +388,15 @@ async fn read_ota_from(conn: &BleConnection) -> Result<OtaStatus, String> {
         .map_err(|e| format!("cannot read firmware update status: {e}"))?;
     decode_ota_status(&bytes)
 }
-async fn ota_command(conn: &BleConnection, op: u8, payload: &[u8]) -> Result<(), String> {
+async fn ota_command(
+    conn: &BleConnection,
+    op: u8,
+    payload: &[u8],
+    target: u8,
+) -> Result<(), String> {
+    if target > 1 {
+        return Err("unknown OTA target".to_string());
+    }
     if payload.len() > 18 {
         return Err("OTA control payload exceeds BLE characteristic limit".to_string());
     }
@@ -399,6 +407,7 @@ async fn ota_command(conn: &BleConnection, op: u8, payload: &[u8]) -> Result<(),
     let mut bytes = [0u8; 20];
     bytes[0] = 1;
     bytes[1] = op;
+    bytes[18] = target;
     bytes[2..2 + payload.len()].copy_from_slice(payload);
     conn.peripheral
         .write(ch, &bytes, WriteType::WithResponse)
@@ -1089,7 +1098,10 @@ async fn read_transport_diagnostics(
 }
 
 #[tauri::command]
-async fn read_ota_status(state: State<'_, AppState>) -> Result<Option<OtaStatus>, String> {
+async fn read_ota_status(
+    target: Option<u8>,
+    state: State<'_, AppState>,
+) -> Result<Option<OtaStatus>, String> {
     let guard = state.connection.lock().await;
     let conn = guard
         .as_ref()
@@ -1097,12 +1109,14 @@ async fn read_ota_status(state: State<'_, AppState>) -> Result<Option<OtaStatus>
     if conn.ota_control.is_none() || conn.ota_data.is_none() {
         return Ok(None);
     }
+    ota_command(conn, 7, &[], target.unwrap_or(0)).await?;
     Ok(Some(read_ota_from(conn).await?))
 }
 
 #[tauri::command]
 async fn upload_ota_image(
     image: Vec<u8>,
+    target: u8,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<OtaStatus, String> {
@@ -1117,6 +1131,7 @@ async fn upload_ota_image(
         .ota_data
         .as_ref()
         .ok_or_else(|| "the device does not support BLE OTA image delivery".to_string())?;
+    ota_command(conn, 7, &[], target).await?;
     let status = read_ota_from(conn).await?;
     if !status.physical_confirmed {
         return Err(
@@ -1131,7 +1146,7 @@ async fn upload_ota_image(
     let image_len =
         u32::try_from(image.len()).map_err(|_| "firmware image is too large".to_string())?;
     let digest = Sha256::digest(&image);
-    ota_command(conn, 1, &image_len.to_le_bytes()).await?;
+    ota_command(conn, 1, &image_len.to_le_bytes(), target).await?;
     let send_result: Result<(), String> = async {
         for (idx, block) in image.chunks(16).enumerate() {
             let offset = idx * 16;
@@ -1152,14 +1167,14 @@ async fn upload_ota_image(
                 );
             }
         }
-        ota_command(conn, 2, &digest[..16]).await?;
-        ota_command(conn, 3, &digest[16..]).await?;
-        ota_command(conn, 4, &[]).await?;
+        ota_command(conn, 2, &digest[..16], target).await?;
+        ota_command(conn, 3, &digest[16..], target).await?;
+        ota_command(conn, 4, &[], target).await?;
         Ok(())
     }
     .await;
     if let Err(reason) = send_result {
-        let _ = ota_command(conn, 5, &[]).await;
+        let _ = ota_command(conn, 5, &[], target).await;
         return Err(reason);
     }
     let status = read_ota_from(conn).await?;
@@ -1173,12 +1188,16 @@ async fn upload_ota_image(
 }
 
 #[tauri::command]
-async fn abort_ota_update(state: State<'_, AppState>) -> Result<OtaStatus, String> {
+async fn abort_ota_update(
+    target: Option<u8>,
+    state: State<'_, AppState>,
+) -> Result<OtaStatus, String> {
     let guard = state.connection.lock().await;
     let conn = guard
         .as_ref()
         .ok_or_else(|| "bridge is not connected".to_string())?;
-    ota_command(conn, 5, &[]).await?;
+    ota_command(conn, 7, &[], target.unwrap_or(0)).await?;
+    ota_command(conn, 5, &[], target.unwrap_or(0)).await?;
     read_ota_from(conn).await
 }
 
