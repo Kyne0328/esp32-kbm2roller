@@ -810,133 +810,188 @@ static bool proxy_report_ids(const uint8_t *data, size_t length)
     return false;
 }
 void usb_pad_proxy_request(bool enable) { s_proxy_requested = enable; }
-bool usb_pad_proxy_available(void) { return s_proxy_report_length != 0; }
+bool usb_pad_proxy_available(void) { return proxy_present(); }
 bool usb_pad_proxy_active(void) { return s_proxy_active; }
 uint32_t usb_pad_proxy_drops(void) { return s_proxy_dropped; }
+bool usb_pad_proxy_source_instance(uint8_t instance, uint8_t *address, uint8_t *iface)
+{
+    if (!s_proxy_active || !address || !iface || instance >= proxy_iface_count()) return false;
+    if (s_proxy_report_length && instance == 0) {
+        *address = s_proxy_addr; *iface = s_proxy_iface;
+    } else {
+        *address = s_proxy_second_addr; *iface = s_proxy_second_iface;
+    }
+    return true;
+}
 bool usb_pad_proxy_source(uint8_t *address, uint8_t *iface)
 {
-    if (!s_proxy_active || !address || !iface) return false;
-    *address = s_proxy_addr;
-    *iface = s_proxy_iface;
-    return true;
+    return usb_pad_proxy_source_instance(0, address, iface);
 }
 void usb_pad_proxy_status(uint8_t output[12])
 {
     memset(output, 0, 12);
     output[0] = 1;
     output[1] = (s_proxy_requested ? 1u : 0u) |
-                (s_proxy_report_length ? 2u : 0u) |
-                (s_proxy_active ? 4u : 0u);
-    output[2] = s_proxy_addr;
-    output[3] = s_proxy_iface;
-    output[4] = (uint8_t)s_proxy_report_length;
-    output[5] = (uint8_t)(s_proxy_report_length >> 8);
+                (proxy_present() ? 2u : 0u) | (s_proxy_active ? 4u : 0u);
+    const bool primary = s_proxy_report_length != 0;
+    const uint16_t len = primary ? s_proxy_report_length : s_proxy_second_length;
+    output[2] = primary ? s_proxy_addr : s_proxy_second_addr;
+    output[3] = primary ? s_proxy_iface : s_proxy_second_iface;
+    output[4] = (uint8_t)len; output[5] = (uint8_t)(len >> 8);
     output[6] = (uint8_t)s_proxy_dropped;
     output[7] = (uint8_t)(s_proxy_dropped >> 8);
     output[8] = (uint8_t)(s_proxy_dropped >> 16);
     output[9] = (uint8_t)(s_proxy_dropped >> 24);
+    output[10] = proxy_iface_count();
+    output[11] = 2;
 }
-bool usb_pad_proxy_descriptor_received(uint8_t address, uint8_t iface,
+bool usb_pad_proxy_descriptor_received(uint8_t slot, uint8_t address, uint8_t iface,
                                        const uint8_t *data, uint16_t length)
 {
-    if (!data || !length || length > sizeof(s_proxy_pending_desc) ||
+    if (slot >= 2 || !data || !length || length > sizeof(s_proxy_pending_desc) ||
         hid_descriptor_validate(data, length, CFG_TUD_HID_EP_BUFSIZE) != HID_DESCRIPTOR_VALID)
         return false;
+    bool ok = false;
     taskENTER_CRITICAL(&s_proxy_lock);
-    memcpy(s_proxy_pending_desc, data, length);
-    s_proxy_pending_len = length;
-    s_proxy_pending_addr = address;
-    s_proxy_pending_iface = iface;
-    s_proxy_pending = true;
+    if (!s_proxy_pending) {
+        memcpy(s_proxy_pending_desc, data, length);
+        s_proxy_pending_len = length;
+        s_proxy_pending_slot = slot;
+        s_proxy_pending_addr = address;
+        s_proxy_pending_iface = iface;
+        s_proxy_pending = true;
+        ok = true;
+    }
     taskEXIT_CRITICAL(&s_proxy_lock);
-    return true;
+    return ok;
 }
-void usb_pad_proxy_detached(uint8_t address, uint8_t iface)
+void usb_pad_proxy_detached(uint8_t slot, uint8_t address, uint8_t iface)
 {
-    if (s_proxy_report_length && (address != s_proxy_addr || iface != s_proxy_iface))
-        return;
+    if (slot >= 2) return;
     taskENTER_CRITICAL(&s_proxy_lock);
-    s_proxy_pending_len = 0;
-    s_proxy_pending = true;
+    if (!s_proxy_pending) {
+        s_proxy_pending_slot = slot;
+        s_proxy_pending_addr = address;
+        s_proxy_pending_iface = iface;
+        s_proxy_pending_len = 0;
+        s_proxy_pending = true;
+    } else {
+        /* A lost detach cannot leave a held key in the raw USB identity. */
+        s_proxy_requested = false;
+        ++s_proxy_dropped;
+    }
     taskEXIT_CRITICAL(&s_proxy_lock);
 }
 bool usb_pad_proxy_raw_input(uint8_t address, uint8_t iface,
-                             const uint8_t *data, uint8_t length)
+                              const uint8_t *data, uint8_t length)
 {
-    if (!data || !length || length > 64 || !s_proxy_reports ||
-        !s_proxy_active || address != s_proxy_addr || iface != s_proxy_iface)
-        return false;
-    proxy_hid_report_t next = {.source_address=address,
-                               .source_interface=iface, .length=length};
+    if (!data || !length || length > 64 || !s_proxy_reports || !s_proxy_active ||
+        proxy_instance_from_source(address, iface) == 0xffu) return false;
+    proxy_hid_report_t next = {
+        .source_address = address, .source_interface = iface, .length = length
+    };
     memcpy(next.bytes, data, length);
-    if (xQueueSend(s_proxy_reports, &next, 0) != pdPASS) {
+    if (xQueueSend(s_proxy_reports, &next, 0) != pdTRUE) {
         ++s_proxy_dropped;
-        /* A dropped release can leave a held physical key stuck in the PC.
-         * Fail closed by restoring the generic HID backend via USB
-         * re-enumeration instead of continuing corrupted raw state. */
         s_proxy_requested = false;
-        ESP_LOGW(TAG, "proxy queue overflow, reverting to generic HID output");
+        ESP_LOGW(TAG, "raw HID queue overflow; forcing generic re-enumeration");
         return false;
     }
     return true;
 }
 static void proxy_flush_one(void)
 {
-    if (!s_proxy_active || !tud_hid_ready() || !s_proxy_reports) return;
+    if (!s_proxy_active || !s_proxy_reports) return;
     proxy_hid_report_t next;
     if (xQueuePeek(s_proxy_reports, &next, 0) != pdTRUE) return;
-    const uint8_t report_id = s_proxy_ids ? next.bytes[0] : 0;
-    if (s_proxy_ids && (report_id == 0 || next.length < 2)) {
+    const uint8_t instance = proxy_instance_from_source(next.source_address,
+                                                        next.source_interface);
+    if (instance >= proxy_iface_count()) {
         (void)xQueueReceive(s_proxy_reports, &next, 0);
         ++s_proxy_dropped;
+        s_proxy_requested = false;
         return;
     }
-    const uint8_t offset = s_proxy_ids ? 1 : 0;
-    if (tud_hid_n_report(0, report_id, next.bytes + offset, next.length - offset)) {
-        proxy_cache_input(report_id, next.bytes + offset, next.length - offset);
+    if (!tud_hid_n_ready(instance)) return;
+    const bool ids = s_proxy_report_length && instance == 0 ?
+                     s_proxy_ids : s_proxy_second_ids;
+    const uint8_t id = ids ? next.bytes[0] : 0;
+    if (ids && (!id || next.length < 2)) {
+        (void)xQueueReceive(s_proxy_reports, &next, 0);
+        ++s_proxy_dropped;
+        s_proxy_requested = false;
+        return;
+    }
+    const uint8_t offset = ids ? 1 : 0;
+    if (tud_hid_n_report(instance, id, next.bytes + offset, next.length - offset)) {
+        proxy_cache_input(instance, id, next.bytes + offset, next.length - offset);
         (void)xQueueReceive(s_proxy_reports, &next, 0);
         ++s_usb_reports_queued;
     } else ++s_usb_reports_busy;
 }
+/* Install only while USB is detached: report maps and interface counts
+ * must never change during an enumerated host session. */
 static void proxy_install_pending(void)
 {
     bool updated = false;
     taskENTER_CRITICAL(&s_proxy_lock);
     if (s_proxy_pending) {
-        s_proxy_report_length = s_proxy_pending_len;
-        if (s_proxy_report_length) {
-            memcpy(s_proxy_report_descriptor,s_proxy_pending_desc,
-                   s_proxy_report_length);
-            s_proxy_addr = s_proxy_pending_addr;
-            s_proxy_iface = s_proxy_pending_iface;
-            s_proxy_ids = proxy_report_ids(s_proxy_report_descriptor,
-                                            s_proxy_report_length);
+        const bool first = s_proxy_pending_slot == 0;
+        uint8_t *dst = first ? s_proxy_report_descriptor : s_proxy_second_descriptor;
+        uint16_t *size = first ? &s_proxy_report_length : &s_proxy_second_length;
+        uint8_t *addr = first ? &s_proxy_addr : &s_proxy_second_addr;
+        uint8_t *iface = first ? &s_proxy_iface : &s_proxy_second_iface;
+        bool *has_ids = first ? &s_proxy_ids : &s_proxy_second_ids;
+        if (s_proxy_pending_len ||
+            (*size && *addr == s_proxy_pending_addr &&
+             *iface == s_proxy_pending_iface)) {
+            *size = s_proxy_pending_len;
+            if (*size) {
+                memcpy(dst, s_proxy_pending_desc, *size);
+                *addr = s_proxy_pending_addr;
+                *iface = s_proxy_pending_iface;
+                *has_ids = proxy_report_ids(dst, *size);
+            } else {
+                *has_ids = false;
+            }
+            updated = true;
         }
         s_proxy_pending = false;
-        updated = true;
     }
     taskEXIT_CRITICAL(&s_proxy_lock);
-    if (updated) {
-        /* USB config(9), interface(9), HID descriptor: report length is at
-         * HID offset 7/8. The previous offsets +7/+8 overwrote the
-         * interface protocol/iInterface fields, corrupting enumeration. */
-        const size_t hid_report_size_offset = TUD_CONFIG_DESC_LEN + 9 + 7;
-        s_proxy_configuration[hid_report_size_offset] =
-            (uint8_t)s_proxy_report_length;
-        s_proxy_configuration[hid_report_size_offset + 1] =
-            (uint8_t)(s_proxy_report_length >> 8);
-        if (s_proxy_reports) xQueueReset(s_proxy_reports);
-        taskENTER_CRITICAL(&s_proxy_cache_lock);
-        memset(s_proxy_input_cache, 0, sizeof(s_proxy_input_cache));
-        s_proxy_input_cache_cursor = 0;
-        taskEXIT_CRITICAL(&s_proxy_cache_lock);
-    }
+    if (!updated) return;
+
+    const size_t first_off = TUD_CONFIG_DESC_LEN + 9 + 7;
+    const uint16_t first_len = s_proxy_report_length ?
+        s_proxy_report_length : s_proxy_second_length;
+    s_proxy_configuration[first_off] = (uint8_t)first_len;
+    s_proxy_configuration[first_off + 1] = (uint8_t)(first_len >> 8);
+    s_proxy_configuration_two[first_off] = (uint8_t)s_proxy_report_length;
+    s_proxy_configuration_two[first_off + 1] =
+        (uint8_t)(s_proxy_report_length >> 8);
+    const size_t second_off = TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + 9 + 7;
+    s_proxy_configuration_two[second_off] = (uint8_t)s_proxy_second_length;
+    s_proxy_configuration_two[second_off + 1] =
+        (uint8_t)(s_proxy_second_length >> 8);
+
+    if (s_proxy_reports) xQueueReset(s_proxy_reports);
+    taskENTER_CRITICAL(&s_proxy_cache_lock);
+    memset(s_proxy_input_cache, 0, sizeof(s_proxy_input_cache));
+    s_proxy_input_cache_cursor = 0;
+    taskEXIT_CRITICAL(&s_proxy_cache_lock);
 }
 #endif
-static const uint8_t *passthrough_report_descriptor(void)
+static const uint8_t *passthrough_report_descriptor(uint8_t instance)
 {
 #if CONFIG_APP_USB_PROXY
-    if (s_proxy_active && s_proxy_report_length) return s_proxy_report_descriptor;
+    if (s_proxy_active) {
+        if (s_proxy_report_length && instance == 0) return s_proxy_report_descriptor;
+        if (s_proxy_second_length &&
+            instance == (s_proxy_report_length ? 1u : 0u))
+            return s_proxy_second_descriptor;
+    }
+#else
+    (void)instance;
 #endif
     return s_passthrough_hid_report_desc;
 }
@@ -1015,7 +1070,7 @@ static esp_err_t install_identity(bool passthrough)
 #if CONFIG_APP_USB_PASSTHROUGH
     s_descriptor_passthrough = passthrough;
 #if CONFIG_APP_USB_PROXY
-    s_proxy_active = passthrough && s_proxy_requested && s_proxy_report_length != 0;
+    s_proxy_active = passthrough && s_proxy_requested && proxy_present();
 #endif
 #else
     (void)passthrough;
@@ -1029,7 +1084,8 @@ static esp_err_t install_identity(bool passthrough)
                         : (int)(sizeof(s_strings) / sizeof(s_strings[0])),
         .configuration_descriptor = passthrough
 #if CONFIG_APP_USB_PROXY
-                                 ? (s_proxy_active ? s_proxy_configuration : s_hid_config_desc)
+                                 ? (s_proxy_active ? (proxy_iface_count() == 2 ? s_proxy_configuration_two :
+                                     s_proxy_configuration) : s_hid_config_desc)
 #else
                                  ? s_hid_config_desc
 #endif
@@ -1053,7 +1109,7 @@ bool usb_pad_service_mode(void)
 #if CONFIG_APP_USB_PROXY
     const bool pending = s_proxy_pending;
     const bool desired = s_want_passthrough && s_proxy_requested &&
-                         (s_proxy_report_length != 0 || pending);
+                         (proxy_present() || pending);
     if (s_want_passthrough == s_passthrough &&
         (!s_passthrough || s_proxy_active == desired) &&
         !(s_proxy_active && pending)) {
