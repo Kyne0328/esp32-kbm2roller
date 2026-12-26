@@ -113,6 +113,12 @@ esp_err_t bridge_profiles_save(void);
 bool bridge_profile_native_proxy_enabled(void);
 void bridge_profile_set_native_proxy_enabled(bool enabled);
 
+/* Native relative-mouse axis percentages are separate from XInput translation. */
+typedef struct { uint16_t x_percent, y_percent; } bridge_native_scale_t;
+esp_err_t bridge_native_scale_get(uint8_t index, bridge_native_scale_t *out);
+esp_err_t bridge_native_scale_get_active(bridge_native_scale_t *out);
+esp_err_t bridge_native_scale_set(uint8_t index, const bridge_native_scale_t *value);
+
 /* Per-profile binding updates are live; Save to device persists them to NVS. */
 esp_err_t bridge_action_bindings_get(uint8_t index, bridge_action_bindings_t *out);
 esp_err_t bridge_action_bindings_get_active(bridge_action_bindings_t *out);

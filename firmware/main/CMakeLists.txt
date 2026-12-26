@@ -35,7 +35,8 @@ if(NOT CONFIG_APP_ENABLE_HID_HOST)
 endif()
 
 if(CONFIG_APP_USB_PAD)
-    list(APPEND srcs "usb_pad.c" "xinput_report.c" "input_trace.c" "input_trace_esp.c")
+    list(APPEND srcs "usb_pad.c" "xinput_report.c" "input_trace.c" "input_trace_esp.c"
+                      "native_mouse_scale.c")
     if(CONFIG_APP_USB_PROXY)
         list(APPEND srcs "hid_descriptor_validate.c")
     endif()

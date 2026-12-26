@@ -97,6 +97,9 @@ static ble_uuid128_t s_transition_diag_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_action_timing_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0c, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_native_axes_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x13, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_action_keys_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x0b, 0x14, 0x64, 0xf3);
@@ -761,6 +764,37 @@ static int action_timing_access(uint16_t conn_handle, uint16_t attr_handle,
 
 
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+/* v1, edit profile, X percent LE16, Y percent LE16. */
+static int native_axes_access(uint16_t conn_handle, uint16_t attr_handle,
+                              struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        bridge_native_scale_t scale;
+        if (bridge_native_scale_get(s_edit_profile, &scale) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        uint8_t packet[6] = {1, s_edit_profile};
+        put_u16(packet + 2, scale.x_percent);
+        put_u16(packet + 4, scale.y_percent);
+        return append_flat(ctxt->om, packet, sizeof(packet));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t packet[6];
+        const int rc = copy_write(ctxt, packet, sizeof(packet));
+        if (rc) return rc;
+        if (packet[0] != 1 || packet[1] != s_edit_profile)
+            return BLE_ATT_ERR_UNLIKELY;
+        bridge_native_scale_t scale = {
+            .x_percent = get_u16(packet + 2),
+            .y_percent = get_u16(packet + 4)
+        };
+        if (bridge_native_scale_set(s_edit_profile, &scale) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
 static int transition_diag_access(uint16_t conn_handle, uint16_t attr_handle,
                                   struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
@@ -1025,6 +1059,12 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
             },
 #endif
 #if CONFIG_APP_USB_PAD && CONFIG_APP_USB_PASSTHROUGH
+            {
+                .uuid = &s_native_axes_uuid.u,
+                .access_cb = native_axes_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
             {
                 .uuid = &s_transition_diag_uuid.u,
                 .access_cb = transition_diag_access,

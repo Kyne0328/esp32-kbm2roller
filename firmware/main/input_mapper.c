@@ -56,6 +56,9 @@
 #if CONFIG_APP_USB_PAD
 #include "input_trace.h"
 #include "hid_transition_queue.h"
+#if CONFIG_APP_USB_PASSTHROUGH
+#include "native_mouse_scale.h"
+#endif
 #endif
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD && CONFIG_APP_NATIVE_MOVEMENT_ACTIONS
 #include "movement_actions.h"
@@ -332,6 +335,7 @@ static void mapper_task(void *arg)
     bool profile_hotkey_was_down = false;
 #if CONFIG_APP_USB_PASSTHROUGH && CONFIG_APP_USB_PAD
     bool was_native_mode = false;
+    native_mouse_scale_t native_scale = {0};
 #endif
     int64_t wheel_up_until = 0;
     int64_t wheel_down_until = 0;
@@ -352,6 +356,7 @@ static void mapper_task(void *arg)
         if (native_mode != was_native_mode) {
             /* Previous USB identity/session must never inherit old press edges. */
             input_state_set_transition_capture(native_mode);
+            native_mouse_scale_reset(&native_scale);
             was_native_mode = native_mode;
         }
 #endif
@@ -416,6 +421,11 @@ static void mapper_task(void *arg)
                 input_trace_record_input(INPUT_TRACE_STAGE_RECEIVED, motion,
                                          sizeof(motion), INPUT_TRACE_KIND_MOUSE);
             }
+            /* RECEIVED trace remains unscaled physical input; only output is shaped. */
+            bridge_native_scale_t native_cfg = {100, 100};
+            (void)bridge_native_scale_get_active(&native_cfg);
+            native_mouse_scale_apply(&native_scale, native_cfg.x_percent,
+                                     native_cfg.y_percent, &in.mouse_dx, &in.mouse_dy);
             hid_input_state_t edge;
             unsigned edges = 0;
             hid_transition_t last_captured = {0};

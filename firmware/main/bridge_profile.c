@@ -28,6 +28,7 @@ static const char *NVS_NS = "bridge_cfg";
 static const char *NVS_PROFILES = "profiles_v8";
 static const char *NVS_ACTIONS = "action_keys_1";
 static const char *NVS_ACTION_TIMING = "action_timing_1";
+static const char *NVS_NATIVE_SCALE = "native_axes_1";
 static const char *NVS_PROFILES_V7 = "profiles_v7";
 static const char *NVS_PROFILES_V6 = "profiles_v6";
 static const char *NVS_PROFILES_V5 = "profiles_v5";
@@ -144,6 +145,11 @@ typedef struct {
     bridge_action_timing_t profiles[BRIDGE_PROFILE_COUNT];
 } action_timing_store_t;
 static action_timing_store_t s_action_timings;
+typedef struct {
+    uint8_t version;
+    bridge_native_scale_t profiles[BRIDGE_PROFILE_COUNT];
+} native_scale_store_t;
+static native_scale_store_t s_native_scales;
 static uint8_t s_active;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -168,6 +174,37 @@ void bridge_profile_set_native_proxy_enabled(bool enabled)
 bool bridge_profile_native_proxy_enabled(void) { return false; }
 void bridge_profile_set_native_proxy_enabled(bool enabled) { (void)enabled; }
 #endif
+
+static bool native_scale_valid(const bridge_native_scale_t *v)
+{
+    return v && v->x_percent >= 25 && v->x_percent <= 400 &&
+           v->y_percent >= 25 && v->y_percent <= 400;
+}
+esp_err_t bridge_native_scale_get(uint8_t index, bridge_native_scale_t *out)
+{
+    if (index >= BRIDGE_PROFILE_COUNT || !out) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_native_scales.profiles[index];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_native_scale_get_active(bridge_native_scale_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_native_scales.profiles[s_active];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_native_scale_set(uint8_t index, const bridge_native_scale_t *v)
+{
+    if (index >= BRIDGE_PROFILE_COUNT || !native_scale_valid(v))
+        return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    s_native_scales.profiles[index] = *v;
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
 
 static bridge_action_bindings_t action_defaults(void)
 {
@@ -406,7 +443,9 @@ static void load_defaults(void)
     s_store = defaults;
     s_actions.version = 1;
     s_action_timings.version = 1;
+    s_native_scales.version = 1;
     for (uint8_t i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
+        s_native_scales.profiles[i] = (bridge_native_scale_t){100, 100};
         s_actions.profiles[i] = action_defaults();
         s_action_timings.profiles[i] = action_timing_defaults();
     }
@@ -554,6 +593,7 @@ esp_err_t bridge_profiles_save(void)
     profile_store_t snapshot;
     action_store_t action_snapshot;
     action_timing_store_t timing_snapshot;
+    native_scale_store_t native_snapshot;
     uint8_t active;
 #if CONFIG_APP_USB_PROXY
     bool proxy_enabled;
@@ -563,6 +603,7 @@ esp_err_t bridge_profiles_save(void)
     snapshot = s_store;
     action_snapshot = s_actions;
     timing_snapshot = s_action_timings;
+    native_snapshot = s_native_scales;
     active = s_active;
 #if CONFIG_APP_USB_PROXY
     proxy_enabled = s_native_proxy_enabled;
@@ -583,6 +624,8 @@ esp_err_t bridge_profiles_save(void)
         err = nvs_set_blob(h, NVS_ACTION_TIMING, &timing_snapshot,
                            sizeof(timing_snapshot));
     }
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_NATIVE_SCALE, &native_snapshot, sizeof(native_snapshot));
 #if CONFIG_APP_USB_PROXY
     if (err == ESP_OK)
         err = nvs_set_u8(h, "native_proxy", proxy_enabled ? 1 : 0);
@@ -627,6 +670,20 @@ esp_err_t bridge_profiles_init(void)
         taskENTER_CRITICAL(&s_mux);
         s_action_timings = saved_timings;
         taskEXIT_CRITICAL(&s_mux);
+    }
+
+native_scale_store_t saved_native;
+    size_t native_size = sizeof(saved_native);
+    if (nvs_get_blob(h, NVS_NATIVE_SCALE, &saved_native, &native_size) == ESP_OK &&
+        native_size == sizeof(saved_native) && saved_native.version == 1) {
+        bool valid = true;
+        for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+            valid = valid && native_scale_valid(&saved_native.profiles[i]);
+        if (valid) {
+            taskENTER_CRITICAL(&s_mux);
+            s_native_scales = saved_native;
+            taskEXIT_CRITICAL(&s_mux);
+        }
     }
 
 #if CONFIG_APP_USB_PROXY
@@ -860,6 +917,7 @@ esp_err_t bridge_profile_reset(uint8_t index)
     s_store.profiles[index] = profile;
     s_actions.profiles[index] = action_defaults();
     s_action_timings.profiles[index] = action_timing_defaults();
+    s_native_scales.profiles[index] = (bridge_native_scale_t){100, 100};
     taskEXIT_CRITICAL(&s_mux);
     return ESP_OK;
 }
