@@ -207,3 +207,28 @@ migrations remain supported, and older NVS keys are left intact for recovery.
 The BLE settings characteristic and all writable control/configuration
 characteristics require an encrypted BLE link; first-time Just Works pairing
 still does not authenticate the owner's identity.
+
+
+## Transport diagnostics (optional, read-only)
+
+Current firmware exposes characteristic `f3641409-00b0-4240-ba50-05ca45bf8abc`.
+Read-only, 20-byte diagnostics payload (schema version 1):
+
+| Offset | Field | Encoding |
+|---|---|---|
+| 0 | Diagnostic schema | 1 |
+| 1 | Flags | bit0 link alive, bit1 HID passthrough, bit2 USB mounted, bit3 link configured |
+| 2–5 | Received inter-chip frames | u32 little-endian, wrapping |
+| 6–9 | Invalid inter-chip CRC frames | u32 little-endian, wrapping |
+| 10–13 | Inter-chip sequence gap events | u32 little-endian, wrapping |
+| 14–15 | Link watchdog expirations | u16 little-endian, saturating |
+| 16–17 | USB reports queued | u16 little-endian, saturating |
+| 18–19 | USB endpoint busy events | u16 little-endian, saturating |
+
+The existing BLE configuration protocol remains v5. Older firmware lacks this optional
+characteristic and the desktop app displays an upgrade notice. The app reads it at most
+once every three seconds while the Diagnostics view is visible. Counts are best-effort
+snapshots, not throughput measurements; `queued` and `busy` saturate at 65535 and should
+not be treated as continuously updated rates.
+
+This interface is for configuration and telemetry, not an external input command transport.

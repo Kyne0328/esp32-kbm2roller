@@ -26,6 +26,7 @@ const TELEMETRY_UUID: Uuid = Uuid::from_u128(0xf3641405_00b0_4240_ba50_05ca45bf8
 const MOTION_UUID: Uuid = Uuid::from_u128(0xf3641406_00b0_4240_ba50_05ca45bf8abc);
 const VARIATION_UUID: Uuid = Uuid::from_u128(0xf3641407_00b0_4240_ba50_05ca45bf8abc);
 const RADIAL_UUID: Uuid = Uuid::from_u128(0xf3641408_00b0_4240_ba50_05ca45bf8abc);
+const DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf3641409_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -42,6 +43,7 @@ struct BleConnection {
     motion: Option<Characteristic>,
     variation: Option<Characteristic>,
     radial: Option<Characteristic>,
+    diagnostics: Option<Characteristic>,
     control: Characteristic,
     telemetry: Characteristic,
 }
@@ -133,6 +135,41 @@ struct Telemetry {
     ads_percent: u8,
     saturated: bool,
     passthrough: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TransportDiagnostics {
+    link_enabled: bool,
+    peer_alive: bool,
+    usb_mounted: bool,
+    usb_passthrough: bool,
+    received_frames: u32,
+    crc_errors: u32,
+    sequence_gaps: u32,
+    peer_timeouts: u16,
+    queued_usb_reports: u16,
+    busy_usb_reports: u16,
+}
+
+fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, String> {
+    if data.len() != 20 || data[0] != 1 {
+        return Err("unsupported transport diagnostics packet".to_string());
+    }
+    let word = |offset: usize| u32::from_le_bytes([
+        data[offset], data[offset + 1], data[offset + 2], data[offset + 3]
+    ]);
+    Ok(TransportDiagnostics {
+        link_enabled: data[1] & 0x08 != 0,
+        peer_alive: data[1] & 0x01 != 0,
+        usb_mounted: data[1] & 0x04 != 0,
+        usb_passthrough: data[1] & 0x02 != 0,
+        received_frames: word(2),
+        crc_errors: word(6),
+        sequence_gaps: word(10),
+        peer_timeouts: u16::from_le_bytes([data[14], data[15]]),
+        queued_usb_reports: u16::from_le_bytes([data[16], data[17]]),
+        busy_usb_reports: u16::from_le_bytes([data[18], data[19]]),
+    })
 }
 
 fn get_u16(data: &[u8], offset: usize) -> Result<u16, String> {
@@ -394,14 +431,22 @@ async fn read_info_from(connection: &BleConnection) -> Result<BridgeInfo, String
         .await
         .map_err(|err| format!("cannot read device info: {err}"))?;
     let info = decode_info(&bytes)?;
-    if info.protocol_version != 1 && info.protocol_version != 2 {
+    /* v3-v5 are already shipped by the firmware. Old desktop builds incorrectly
+     * rejected them before exposing their settings. */
+    if !(1..=5).contains(&info.protocol_version) {
         return Err(format!(
             "unsupported BLE configuration protocol {}",
             info.protocol_version
         ));
     }
-    if info.protocol_version == 2 && connection.motion.is_none() {
-        return Err("bridge reports BLE v2 but is missing extended steering settings".to_string());
+    if info.protocol_version >= 2 && connection.motion.is_none() {
+        return Err("bridge is missing extended steering settings".to_string());
+    }
+    if info.protocol_version >= 3 && connection.variation.is_none() {
+        return Err("bridge is missing angular variation settings".to_string());
+    }
+    if info.protocol_version >= 4 && connection.radial.is_none() {
+        return Err("bridge is missing radial variation settings".to_string());
     }
     Ok(info)
 }
@@ -543,6 +588,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == RADIAL_UUID),
+        diagnostics: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == DIAGNOSTICS_UUID),
         control: find_characteristic(&peripheral, CONTROL_UUID, "control")?,
         telemetry: find_characteristic(&peripheral, TELEMETRY_UUID, "telemetry")?,
         peripheral: peripheral.clone(),
@@ -615,6 +664,25 @@ async fn get_bridge_info(state: State<'_, AppState>) -> Result<BridgeInfo, Strin
         .as_ref()
         .ok_or_else(|| "bridge is not connected".to_string())?;
     read_info_from(connection).await
+}
+
+#[tauri::command]
+async fn read_transport_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<Option<TransportDiagnostics>, String> {
+    let guard = state.connection.lock().await;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(characteristic) = connection.diagnostics.as_ref() else {
+        return Ok(None); // Older firmware: diagnostics are optional.
+    };
+    let payload = connection
+        .peripheral
+        .read(characteristic)
+        .await
+        .map_err(|err| format!("cannot read transport diagnostics: {err}"))?;
+    decode_transport_diagnostics(&payload).map(Some)
 }
 
 #[tauri::command]
@@ -1013,6 +1081,7 @@ pub fn run() {
             connect_bridge,
             disconnect_bridge,
             get_bridge_info,
+            read_transport_diagnostics,
             read_profile,
             write_profile,
             activate_profile,

@@ -27,6 +27,7 @@
     profile: null,
     selectedProfile: 1,
     telemetry: null,
+    diagnosticsPending: false,
     hydrating: false,
     unsaved: false,
     liveWriteTimer: null,
@@ -641,6 +642,38 @@
     updateCurveLiveDot();
   }
 
+  async function refreshTransportDiagnostics() {
+    if (!state.connected || state.diagnosticsPending ||
+        !$("view-diagnostics").classList.contains("is-visible")) return;
+    state.diagnosticsPending = true;
+    try {
+      const diagnostics = await invoke("read_transport_diagnostics");
+      if (!state.connected) return;
+      if (!diagnostics) {
+        $("transport-health-status").textContent = "Update the firmware for transport counters.";
+        return;
+      }
+      $("transport-health-status").textContent = diagnostics.link_enabled
+        ? "Read-only hardware diagnostics" : "Input link is not configured on this build.";
+      $("transport-peer").textContent = diagnostics.link_enabled
+        ? (diagnostics.peer_alive ? "Connected" : "No recent frames") : "Disabled";
+      $("transport-usb").textContent = diagnostics.usb_mounted ? "Connected" : "Disconnected";
+      $("transport-mode").textContent = diagnostics.usb_passthrough ? "Keyboard + mouse" : "XInput";
+      $("transport-frames").textContent = diagnostics.received_frames.toLocaleString();
+      $("transport-crc").textContent = diagnostics.crc_errors.toLocaleString();
+      $("transport-gaps").textContent = diagnostics.sequence_gaps.toLocaleString();
+      $("transport-timeouts").textContent = diagnostics.peer_timeouts.toLocaleString();
+      $("transport-queued").textContent = diagnostics.queued_usb_reports.toLocaleString();
+      $("transport-busy").textContent = diagnostics.busy_usb_reports.toLocaleString();
+    } catch (error) {
+      if (state.connected) {
+        $("transport-health-status").textContent = `Transport read failed: ${errorMessage(error)}`;
+      }
+    } finally {
+      state.diagnosticsPending = false;
+    }
+  }
+
   function bindRange(id, field) {
     $(id).addEventListener("input", () => {
       if (!state.profile) return;
@@ -730,6 +763,7 @@
         qsa(".nav-item").forEach((item) => item.classList.toggle("is-active", item === button));
         qsa(".view").forEach((view) => view.classList.remove("is-visible"));
         $(`view-${button.dataset.view}`).classList.add("is-visible");
+        if (button.dataset.view === "diagnostics") refreshTransportDiagnostics();
       });
     });
 
@@ -868,6 +902,8 @@
     });
 
     scanDevices(false, true).catch(() => {});
+    /* Low-rate, read-only BLE polling. No serial COM port or high-rate USB traffic. */
+    setInterval(refreshTransportDiagnostics, 3000);
   }
 
   bootstrap();
