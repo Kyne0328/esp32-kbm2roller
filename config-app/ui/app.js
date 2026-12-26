@@ -665,6 +665,13 @@
       $("transport-timeouts").textContent = diagnostics.peer_timeouts.toLocaleString();
       $("transport-queued").textContent = diagnostics.queued_usb_reports.toLocaleString();
       $("transport-busy").textContent = diagnostics.busy_usb_reports.toLocaleString();
+      const host = diagnostics.host;
+      $("host-input-state").textContent = !host
+        ? "Unsupported firmware" : host.available ? "Reporting" : "Offline / stale";
+      $("host-input-ifaces").textContent = host?.available ? host.interfaces.toLocaleString() : "—";
+      $("host-input-reports").textContent = host?.available ? host.received_reports.toLocaleString() : "—";
+      $("host-input-unhandled").textContent = host?.available ? host.unhandled_reports.toLocaleString() : "—";
+      $("host-input-errors").textContent = host?.available ? host.transfer_errors.toLocaleString() : "—";
     } catch (error) {
       if (state.connected) {
         $("transport-health-status").textContent = `Transport read failed: ${errorMessage(error)}`;

@@ -13,6 +13,7 @@
  */
 #pragma once
 
+#include <stdint.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -24,6 +25,15 @@ esp_err_t usb_hid_host_start(void);
 
 /* Number of HID interfaces currently open (keyboard and mouse count separately). */
 int usb_hid_host_device_count(void);
+
+/* Read-only physical USB host activity. Unhandled includes vendor-only reports. */
+typedef struct {
+    uint32_t reports;
+    uint32_t unhandled;
+    uint32_t transfer_errors;
+    uint8_t interfaces;
+} usb_hid_host_stats_t;
+void usb_hid_host_get_stats(usb_hid_host_stats_t *out);
 
 #ifdef __cplusplus
 }

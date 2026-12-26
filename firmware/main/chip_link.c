@@ -3,6 +3,10 @@
 #include "chip_link.h"
 #include "link_motion_backlog.h"
 #include "link_health.h"
+#include "host_diag_wire.h"
+#if CONFIG_APP_LINK_SENDER && CONFIG_APP_USB_HID_HOST
+#include "usb_hid_host.h"
+#endif
 
 #include <inttypes.h>
 #include <string.h>
@@ -41,6 +45,7 @@ static const char *TAG = "link";
 #define LINK_TYPE_KEYBOARD  0x03 /* modifiers u8, keycodes u8 x6                 */
 #define LINK_TYPE_MODE      0x04 /* 0 = gamepad, 1 = passthrough                 */
 #define LINK_TYPE_CONSUMER  0x05 /* physical consumer usage u16, zero release  */
+#define LINK_TYPE_HOST_STATS 0x06 /* read-only USB host metadata, 8 bytes       */
 
 #define LINK_PRESENT_MOUSE    0x01
 #define LINK_PRESENT_KEYBOARD 0x02
@@ -296,6 +301,9 @@ static void sender_task(void *arg)
 {
     (void)arg;
     int64_t last_keepalive_us = 0;
+#if CONFIG_APP_USB_HID_HOST
+    int64_t last_host_stats_us = 0;
+#endif
     int64_t last_stat_us = esp_timer_get_time();
     uint32_t stat_frames = 0;
 
@@ -338,6 +346,17 @@ static void sender_task(void *arg)
         }
 
         int64_t now = esp_timer_get_time();
+#if CONFIG_APP_USB_HID_HOST
+        if (now - last_host_stats_us >= 1000000) {
+            last_host_stats_us = now;
+            usb_hid_host_stats_t stats;
+            usb_hid_host_get_stats(&stats);
+            uint8_t data[8];
+            host_diag_encode(data, stats.interfaces, stats.reports,
+                             stats.unhandled, stats.transfer_errors);
+            frame_send(LINK_TYPE_HOST_STATS, data, sizeof(data));
+        }
+#endif
         if (now - last_keepalive_us >= LINK_KEEPALIVE_MS * 1000) {
             last_keepalive_us = now;
             /*
@@ -413,6 +432,10 @@ static bool s_have_rx_seq;
 static uint8_t s_expected_rx_seq;
 #endif
 static uint8_t s_peer_present;
+static host_diag_wire_t s_host_diag;
+static bool s_host_diag_seen;
+static uint32_t s_host_diag_tick;
+static portMUX_TYPE s_host_diag_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /*
  * Where a received report goes depends on which bridge this is:
@@ -491,6 +514,16 @@ static void handle_frame(uint8_t seq, uint8_t type, const uint8_t *p, uint8_t le
         }
         mark_valid_frame(seq);
         LINK_SET_KEYBOARD(p[0], &p[1]);
+        break;
+
+    case LINK_TYPE_HOST_STATS:
+        if (len != 8) return;
+        mark_valid_frame(seq);
+        taskENTER_CRITICAL(&s_host_diag_mux);
+        s_host_diag = host_diag_decode(p);
+        s_host_diag_tick = (uint32_t)xTaskGetTickCount();
+        s_host_diag_seen = true;
+        taskEXIT_CRITICAL(&s_host_diag_mux);
         break;
 
     case LINK_TYPE_CONSUMER:
@@ -711,6 +744,32 @@ static void receiver_task(void *arg)
 /* ---------------------------------------------------------------- diagnostics */
 
 /* Aligned ESP32 32-bit counter reads are atomic; a snapshot is best-effort, read-only. */
+void chip_link_get_host_stats(chip_link_host_stats_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+#if CONFIG_APP_LINK_RECEIVER
+    host_diag_wire_t snapshot;
+    uint32_t tick;
+    bool seen;
+    taskENTER_CRITICAL(&s_host_diag_mux);
+    snapshot = s_host_diag;
+    tick = s_host_diag_tick;
+    seen = s_host_diag_seen;
+    taskEXIT_CRITICAL(&s_host_diag_mux);
+
+    const uint32_t age_ticks = (uint32_t)xTaskGetTickCount() - tick;
+    const uint32_t age_ms = age_ticks >= 65535u / portTICK_PERIOD_MS
+                            ? 65535u : age_ticks * portTICK_PERIOD_MS;
+    out->age_ms = (uint16_t)age_ms;
+    out->available = seen && chip_link_peer_alive() && age_ms <= 3000u;
+    out->interfaces = snapshot.interfaces;
+    out->reports = snapshot.reports;
+    out->unhandled = snapshot.unhandled;
+    out->transfer_errors = snapshot.transfer_errors;
+#endif
+}
+
 void chip_link_get_stats(chip_link_stats_t *out)
 {
     if (!out) return;

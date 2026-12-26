@@ -90,6 +90,17 @@ typedef struct {
 } chip_link_stats_t;
 void chip_link_get_stats(chip_link_stats_t *out);
 
+/* Last metadata-only counters from the physical USB input board. */
+typedef struct {
+    bool available;
+    uint8_t interfaces;
+    uint16_t reports;
+    uint16_t unhandled;
+    uint16_t transfer_errors;
+    uint16_t age_ms;
+} chip_link_host_stats_t;
+void chip_link_get_host_stats(chip_link_host_stats_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -27,6 +27,7 @@ const MOTION_UUID: Uuid = Uuid::from_u128(0xf3641406_00b0_4240_ba50_05ca45bf8abc
 const VARIATION_UUID: Uuid = Uuid::from_u128(0xf3641407_00b0_4240_ba50_05ca45bf8abc);
 const RADIAL_UUID: Uuid = Uuid::from_u128(0xf3641408_00b0_4240_ba50_05ca45bf8abc);
 const DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf3641409_00b0_4240_ba50_05ca45bf8abc);
+const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05ca45bf8abc);
 
 const CTRL_SELECT_EDIT: u8 = 0x01;
 const CTRL_ACTIVATE: u8 = 0x02;
@@ -44,6 +45,7 @@ struct BleConnection {
     variation: Option<Characteristic>,
     radial: Option<Characteristic>,
     diagnostics: Option<Characteristic>,
+    host_diagnostics: Option<Characteristic>,
     control: Characteristic,
     telemetry: Characteristic,
 }
@@ -138,6 +140,30 @@ struct Telemetry {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct HostInputDiagnostics {
+    available: bool,
+    interfaces: u8,
+    received_reports: u16,
+    unhandled_reports: u16,
+    transfer_errors: u16,
+    age_ms: u16,
+}
+
+fn decode_host_input_diagnostics(data: &[u8]) -> Result<HostInputDiagnostics, String> {
+    if data.len() != 12 || data[0] != 1 {
+        return Err("unsupported physical HID host diagnostics packet".to_string());
+    }
+    Ok(HostInputDiagnostics {
+        available: data[1] & 1 != 0,
+        interfaces: data[2],
+        received_reports: u16::from_le_bytes([data[4], data[5]]),
+        unhandled_reports: u16::from_le_bytes([data[6], data[7]]),
+        transfer_errors: u16::from_le_bytes([data[8], data[9]]),
+        age_ms: u16::from_le_bytes([data[10], data[11]]),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct TransportDiagnostics {
     link_enabled: bool,
     peer_alive: bool,
@@ -149,6 +175,7 @@ struct TransportDiagnostics {
     peer_timeouts: u16,
     queued_usb_reports: u16,
     busy_usb_reports: u16,
+    host: Option<HostInputDiagnostics>,
 }
 
 fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, String> {
@@ -174,6 +201,7 @@ fn decode_transport_diagnostics(data: &[u8]) -> Result<TransportDiagnostics, Str
         peer_timeouts: u16::from_le_bytes([data[14], data[15]]),
         queued_usb_reports: u16::from_le_bytes([data[16], data[17]]),
         busy_usb_reports: u16::from_le_bytes([data[18], data[19]]),
+        host: None,
     })
 }
 
@@ -597,6 +625,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == DIAGNOSTICS_UUID),
+        host_diagnostics: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == HOST_DIAGNOSTICS_UUID),
         control: find_characteristic(&peripheral, CONTROL_UUID, "control")?,
         telemetry: find_characteristic(&peripheral, TELEMETRY_UUID, "telemetry")?,
         peripheral: peripheral.clone(),
@@ -687,7 +719,16 @@ async fn read_transport_diagnostics(
         .read(characteristic)
         .await
         .map_err(|err| format!("cannot read transport diagnostics: {err}"))?;
-    decode_transport_diagnostics(&payload).map(Some)
+    let mut diagnostics = decode_transport_diagnostics(&payload)?;
+    if let Some(host_characteristic) = connection.host_diagnostics.as_ref() {
+        let host_payload = connection
+            .peripheral
+            .read(host_characteristic)
+            .await
+            .map_err(|err| format!("cannot read physical USB host diagnostics: {err}"))?;
+        diagnostics.host = Some(decode_host_input_diagnostics(&host_payload)?);
+    }
+    Ok(Some(diagnostics))
 }
 
 #[tauri::command]

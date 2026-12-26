@@ -42,6 +42,9 @@ typedef struct {
 
 static iface_t s_ifaces[USB_HID_MAX_IFACES];
 static int s_open_count;
+static uint32_t s_total_reports;
+static uint32_t s_unhandled_reports;
+static uint32_t s_transfer_errors;
 
 static iface_t *find_iface(hid_host_device_handle_t handle)
 {
@@ -61,7 +64,7 @@ static iface_t *alloc_iface(hid_host_device_handle_t handle, uint8_t proto)
             s_ifaces[i].in_use = true;
             s_ifaces[i].handle = handle;
             s_ifaces[i].proto = proto;
-            s_open_count++;
+            __atomic_fetch_add(&s_open_count, 1, __ATOMIC_RELAXED);
             return &s_ifaces[i];
         }
     }
@@ -72,7 +75,7 @@ static void free_iface(iface_t *iface)
 {
     if (iface && iface->in_use) {
         memset(iface, 0, sizeof(*iface));
-        s_open_count--;
+        __atomic_fetch_sub(&s_open_count, 1, __ATOMIC_RELAXED);
     }
 }
 
@@ -105,7 +108,17 @@ static int count_mouse_ifaces(void)
 
 int usb_hid_host_device_count(void)
 {
-    return s_open_count;
+    return __atomic_load_n(&s_open_count, __ATOMIC_RELAXED);
+}
+
+void usb_hid_host_get_stats(usb_hid_host_stats_t *out)
+{
+    if (!out) return;
+    out->reports = __atomic_load_n(&s_total_reports, __ATOMIC_RELAXED);
+    out->unhandled = __atomic_load_n(&s_unhandled_reports, __ATOMIC_RELAXED);
+    out->transfer_errors = __atomic_load_n(&s_transfer_errors, __ATOMIC_RELAXED);
+    const int n = usb_hid_host_device_count();
+    out->interfaces = (uint8_t)(n < 0 ? 0 : (n > 255 ? 255 : n));
 }
 
 /* Each interface owns its state; disconnecting one source never releases another. */
@@ -331,6 +344,7 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
             return;
         }
 
+        __atomic_fetch_add(&s_total_reports, 1, __ATOMIC_RELAXED);
         bool decoded = false;
         if (iface->use_generic) {
             decoded = handle_generic_report(iface, data, len);
@@ -338,11 +352,14 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
             decoded = handle_boot_keyboard(iface, data, len);
         } else if (params.proto == HID_PROTOCOL_MOUSE) {
             handle_boot_mouse(iface, data, len);
-            decoded = true;
+            decoded = len >= 3;
         } else {
             decoded = handle_generic_report(iface, data, len);
         }
 
+        if (!decoded) {
+            __atomic_fetch_add(&s_unhandled_reports, 1, __ATOMIC_RELAXED);
+        }
         static int64_t last_log_us;
         const int64_t now = esp_timer_get_time();
         if (now - last_log_us > 1000000) {
@@ -391,6 +408,7 @@ static void iface_event_cb(hid_host_device_handle_t dev, const hid_host_interfac
     }
 
     case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR:
+        __atomic_fetch_add(&s_transfer_errors, 1, __ATOMIC_RELAXED);
         ESP_LOGW(TAG, "transfer error on addr %u iface %u", params.addr, params.iface_num);
         break;
 

@@ -232,3 +232,29 @@ snapshots, not throughput measurements; `queued` and `busy` saturate at 65535 an
 not be treated as continuously updated rates.
 
 This interface is for configuration and telemetry, not an external input command transport.
+
+
+## Physical input-side USB diagnostics
+
+Firmware additionally exposes optional read-only characteristic
+`f364140a-00b0-4240-ba50-05ca45bf8abc` as a 12-byte binary value,
+which the desktop app reads together with Transport Health.
+
+| Byte offset | Value |
+|---|---|
+| 0 | Host diagnostic schema version, currently 1 |
+| 1 | Bit 0: fresh input-side summary available |
+| 2 | Connected physical HID interface count |
+| 3 | Reserved |
+| 4-5 | Host HID input reports, u16 saturating |
+| 6-7 | Reports not handled by the bridge, u16 saturating |
+| 8-9 | HID transfer errors, u16 saturating |
+| 10-11 | Last summary age in milliseconds, u16 saturating |
+
+The physical input ESP32 sends a metadata-only summary over existing CRC-checked
+UART once per second (link frame type 0x06, eight-byte payload).
+No raw key presses, pointer trajectories, or external control commands are
+transmitted by this diagnostics pathway. The input board and radio configuration
+are unchanged. The output becomes stale after three seconds without a fresh
+summary. Reports not handled may include intentional vendor-specific HID inputs,
+and are not necessarily malformed USB traffic.

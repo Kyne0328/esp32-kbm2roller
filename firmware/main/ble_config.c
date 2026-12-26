@@ -65,6 +65,9 @@ static ble_uuid128_t s_radial_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_diagnostics_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x09, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_host_diag_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x0a, 0x14, 0x64, 0xf3);
 
 enum {
     CTRL_SELECT_EDIT = 0x01,
@@ -624,6 +627,28 @@ static int diagnostics_access(uint16_t conn_handle, uint16_t attr_handle,
     return append_flat(ctxt->om, data, sizeof(data));
 }
 
+static int host_diag_access(uint16_t conn_handle, uint16_t attr_handle,
+                            struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
+    uint8_t data[12] = {0};
+    data[0] = 1;
+#if !CONFIG_APP_LINK_DISABLED
+    chip_link_host_stats_t stats;
+    chip_link_get_host_stats(&stats);
+    if (stats.available) data[1] |= 1u;
+    data[2] = stats.interfaces;
+    put_u16(&data[4], stats.reports);
+    put_u16(&data[6], stats.unhandled);
+    put_u16(&data[8], stats.transfer_errors);
+    put_u16(&data[10], stats.age_ms);
+#endif
+    return append_flat(ctxt->om, data, sizeof(data));
+}
+
 static const struct ble_gatt_svc_def s_config_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -673,6 +698,11 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
             {
                 .uuid = &s_diagnostics_uuid.u,
                 .access_cb = diagnostics_access,
+                .flags = BLE_GATT_CHR_F_READ,
+            },
+            {
+                .uuid = &s_host_diag_uuid.u,
+                .access_cb = host_diag_access,
                 .flags = BLE_GATT_CHR_F_READ,
             },
             {0},
