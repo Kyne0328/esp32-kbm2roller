@@ -890,6 +890,14 @@ static void proxy_refresh_iface_protocols(void)
     s_proxy_configuration_two[offset + 7] =
         second_ok ? s_proxy_identities[second].protocol : 0;
 }
+static void proxy_invalidate_identity_locked(uint8_t slot)
+{
+    if (slot >= USB_IDENTITY_SLOTS) return;
+    /* Never reuse an identity after a source replacement, disconnect or
+     * link-loss: addresses can be reallocated to a different peripheral. */
+    s_proxy_identities[slot].valid = false;
+    s_proxy_identity_dirty = true;
+}
 static bool proxy_choose_identity(usb_physical_identity_t *chosen)
 {
     const bool present[2] = {s_proxy_report_length != 0, s_proxy_second_length != 0};
@@ -1017,6 +1025,7 @@ bool usb_pad_proxy_descriptor_received(uint8_t slot, uint8_t address, uint8_t if
     bool ok = false;
     taskENTER_CRITICAL(&s_proxy_lock);
     if (!s_proxy_pending) {
+        proxy_invalidate_identity_locked(slot);
         memcpy(s_proxy_pending_desc, data, length);
         s_proxy_pending_len = length;
         s_proxy_pending_slot = slot;
@@ -1032,13 +1041,9 @@ void usb_pad_proxy_detached(uint8_t slot, uint8_t address, uint8_t iface)
 {
     if (slot >= 2) return;
     taskENTER_CRITICAL(&s_proxy_lock);
+    proxy_invalidate_identity_locked(slot);
+    s_proxy_identity_requested = false; /* A replacement device needs fresh consent. */
     if (!s_proxy_pending) {
-        if (s_proxy_identities[slot].valid &&
-            s_proxy_identities[slot].address == address &&
-            s_proxy_identities[slot].iface == iface) {
-            s_proxy_identities[slot].valid = false;
-            s_proxy_identity_dirty = true;
-        }
         s_proxy_pending_slot = slot;
         s_proxy_pending_addr = address;
         s_proxy_pending_iface = iface;
@@ -1331,6 +1336,11 @@ bool usb_pad_service_mode(void)
         ESP_LOGW(TAG, "proxy peer lost; reverting to generic HID identity");
         s_proxy_requested = false;
         ++s_proxy_dropped;
+        taskENTER_CRITICAL(&s_proxy_lock);
+        for (unsigned i = 0; i < USB_IDENTITY_SLOTS; ++i)
+            proxy_invalidate_identity_locked((uint8_t)i);
+        s_proxy_identity_requested = false;
+        taskEXIT_CRITICAL(&s_proxy_lock);
     }
     const bool pending = s_proxy_pending;
     const bool desired = s_want_passthrough && s_proxy_requested &&
