@@ -124,7 +124,15 @@ async function main() {
         if (args.index === failProfileRead) throw Error("injected profile timing read failure");
         return {index: args.index};
       case "read_action_extra_timing": return {index: args.index};
+      case "read_action_loader": return {
+        index: args.index, fps_target: 140, jump_key: 44, crouch_key: 224,
+        jump_press_ms: 2, crouch_press_ms: 2, strafe_chord: true,
+        strafe_directions: 8, socd_policy: 0
+      };
       case "read_native_axes": return {index: args.index, x_percent: 100, y_percent: 100};
+      case "write_action_loader":
+        devices[connected].dirty = true;
+        return null;
       case "write_profile":
         devices[connected].profiles[args.profile.index] = args.profile.mouse_scale_div;
         devices[connected].dirty = true;
@@ -201,6 +209,23 @@ async function main() {
   assert.equal(devices.B.profiles[0], 61, "profile 0 was never overwritten");
   assert.equal(devices.B.profiles[1], 91, "the visible profile 1 received its own edits");
   assert.equal(devices.A.profiles[1], 72, "unapplied A edits must not leak to B");
+
+  // Loader settings use a separate verified BLE write, after explicit user input.
+  assert.equal($("loader-fps-target").value, "140");
+  $("loader-fps-target").value = "120";
+  await $("loader-fps-target").dispatch("change");
+  await settle();
+  const loaderWrites = commands.filter(x => x.device === "B" && x.command === "write_action_loader");
+  assert.equal(loaderWrites.length, 1);
+  assert.equal(loaderWrites[0].args.loader.index, 1);
+  assert.equal(loaderWrites[0].args.loader.fps_target, 120);
+  assert.equal(loaderWrites[0].args.loader.strafe_chord, true);
+  $("loader-fps-target").value = "1";
+  await $("loader-fps-target").dispatch("change");
+  await settle();
+  assert.equal(commands.filter(x => x.command === "write_action_loader").length, 1,
+    "invalid FPS values must fail before transport");
+  assert.equal($("loader-fps-target").value, "120");
 
   process.stdout.write("desktop session profile regression passed\n");
 }
