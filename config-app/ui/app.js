@@ -63,6 +63,7 @@
     actions: null,
     actionTiming: null,
     extraTiming: null,
+    loader: null,
     nativeAxes: null,
     captureAction: null,
     selectedProfile: 1,
@@ -85,6 +86,7 @@
     actionWriteRevision: 0,
     timingWriteRevision: 0,
     extraWriteRevision: 0,
+    loaderWriteRevision: 0,
     nativeAxesWriteRevision: 0,
     toastTimer: null
   };
@@ -476,6 +478,97 @@
     renderExtraTiming();
   }
 
+
+  const LOADER_FIELDS = [
+    {id:"loader-fps-target",field:"fps_target",min:0,max:360},
+    {id:"loader-jump-key",field:"jump_key"},
+    {id:"loader-crouch-key",field:"crouch_key"},
+    {id:"loader-jump-press",field:"jump_press_ms",min:1,max:30},
+    {id:"loader-crouch-press",field:"crouch_press_ms",min:1,max:30},
+    {id:"loader-strafe-chord",field:"strafe_chord"},
+    {id:"loader-strafe-directions",field:"strafe_directions"},
+    {id:"loader-socd-policy",field:"socd_policy"}
+  ];
+  function validateLoaderPolicy(v) {
+    if (!v || !Number.isInteger(v.fps_target) ||
+        (v.fps_target !== 0 && (v.fps_target < 60 || v.fps_target > 360)) ||
+        ![4,8].includes(v.strafe_directions) ||
+        ![0,1,2].includes(v.socd_policy) ||
+        !Number.isInteger(v.jump_press_ms) || !Number.isInteger(v.crouch_press_ms) ||
+        v.jump_press_ms < 1 || v.jump_press_ms > 30 ||
+        v.crouch_press_ms < 1 || v.crouch_press_ms > 30 ||
+        (v.fps_target !== 0 && v.jump_press_ms * v.fps_target >= 1000))
+      return false;
+    return true;
+  }
+  function renderActionLoader() {
+    const supported = Boolean(state.connected && !state.hydrating &&
+      !state.connecting && state.loader);
+    $("action-loader-support").textContent = supported
+      ? PROFILE_NAMES[state.selectedProfile] + " profile · applies live · Save to device persists"
+      : state.connected ? "Update s3pad firmware for native input policy and FPS timing."
+        : "Connect a compatible s3pad to configure loader-style input behavior.";
+    for (const item of LOADER_FIELDS) {
+      const el = $(item.id);
+      el.disabled = !supported;
+      const current = state.loader?.[item.field];
+      if (current !== undefined) el.value = String(
+        item.field === "strafe_chord" ? Number(current) : current
+      );
+    }
+    const fps = state.loader?.fps_target;
+    $("loader-fps-info").textContent = fps === undefined ? "—"
+      : fps === 0 ? "Manual stagger (Action timing)"
+        : (1000 / fps).toFixed(2) + " ms per target frame";
+    // The separate Neo activation key is deliberately inactive in chord mode.
+    const neo = $("action-bindings-list");
+    if (neo) neo.setAttribute("data-strafer-chord", String(Boolean(state.loader?.strafe_chord)));
+  }
+  function enqueueLoaderWrite(loader) {
+    const epoch = state.writeEpoch;
+    const revision = ++state.loaderWriteRevision;
+    const snapshot = { ...loader };
+    const operation = state.writeChain.then(async () => {
+      if (!state.connected || epoch !== state.writeEpoch ||
+          revision !== state.loaderWriteRevision) return false;
+      await invoke("write_action_loader", { loader: snapshot });
+      if (epoch !== state.writeEpoch) return false;
+      state.unsaved = true;
+      updateConnectionUi();
+      return true;
+    });
+    state.writeChain = operation.catch(() => {});
+    return operation;
+  }
+  function wireActionLoader() {
+    for (const item of LOADER_FIELDS) {
+      $(item.id).addEventListener("change", async () => {
+        if (!state.loader) return;
+        const before = {...state.loader};
+        const value = Number($(item.id).value);
+        const next = { ...state.loader, [item.field]:
+          item.field === "strafe_chord" ? Boolean(value) : value
+        };
+        if (!Number.isInteger(value) || !validateLoaderPolicy(next)) {
+          showToast("Invalid policy: FPS must be 0 or 60–360, and jump pulse shorter than one frame.", true);
+          renderActionLoader();
+          return;
+        }
+        state.loader = next;
+        try {
+          await enqueueLoaderWrite(next);
+          showToast("Input policy updated. Save to device to persist.");
+        } catch (error) {
+          if (state.loader?.index === before.index) state.loader = before;
+          showToast(errorMessage(error), true);
+        }
+        renderActionLoader();
+        renderActionBindings();
+      });
+    }
+    renderActionLoader();
+  }
+
   function wireActionBindings() {
     renderActionBindings();
     $("actions-master").addEventListener("change", async (event) => {
@@ -565,6 +658,7 @@
     renderActionBindings();
     renderActionTiming();
     renderExtraTiming();
+    renderActionLoader();
     renderNativeAxes();
     renderProfileBackup();
     renderNativeProxy();
@@ -620,6 +714,7 @@
     /* Generic form enabling above must not override characteristic support. */
     renderActionTiming();
     renderExtraTiming();
+    renderActionLoader();
     renderNativeAxes();
   }
 
@@ -930,11 +1025,13 @@
       const actions = await invoke("read_action_bindings", { index });
       const actionTiming = await invoke("read_action_timing", { index });
       const extraTiming = await invoke("read_action_extra_timing", { index });
+      const loader = await invoke("read_action_loader", { index });
       const nativeAxes = await invoke("read_native_axes", { index });
       if (epoch !== state.writeEpoch || requestId !== state.profileLoadId) return;
       if (profile?.index !== index || (actions && actions.index !== index) ||
           (actionTiming && actionTiming.index !== index) ||
           (extraTiming && extraTiming.index !== index) ||
+          (loader && loader.index !== index) ||
           (nativeAxes && nativeAxes.index !== index))
         throw Error("Bridge returned settings for the wrong profile.");
 
@@ -942,6 +1039,7 @@
       state.actions = actions;
       state.actionTiming = actionTiming;
       state.extraTiming = extraTiming;
+      state.loader = loader;
       state.nativeAxes = nativeAxes;
       state.captureAction = null;
       state.selectedProfile = index;
@@ -977,6 +1075,7 @@
     state.actions = null;
     state.actionTiming = null;
     state.extraTiming = null;
+    state.loader = null;
     state.nativeAxes = null;
     state.captureAction = null;
     state.unsaved = false;
@@ -1007,6 +1106,7 @@
       state.actions = null;
       state.actionTiming = null;
       state.extraTiming = null;
+    state.loader = null;
       state.nativeAxes = null;
       state.captureAction = null;
       state.unsaved = false;
@@ -1036,6 +1136,7 @@
     state.timelineStatus = null;
     state.actionTiming = null;
     state.extraTiming = null;
+    state.loader = null;
     state.nativeAxes = null;
     state.captureAction = null;
     state.unsaved = false;
@@ -1739,6 +1840,7 @@
         ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
       actionTiming: state.actionTiming ? { ...state.actionTiming } : null,
       extraTiming: state.extraTiming ? { ...state.extraTiming } : null,
+      loader: state.loader ? { ...state.loader } : null,
       nativeAxes: state.nativeAxes ? { ...state.nativeAxes } : null
     };
     if (bundle.profile.index !== state.selectedProfile)
@@ -1768,10 +1870,12 @@
       actions: state.actions,
       timing: state.actionTiming,
       extra: state.extraTiming,
+      loader: state.loader,
       nativeAxes: state.nativeAxes,
       haveActions: false,
       haveTiming: false,
       haveExtra: false,
+      haveLoader: false,
       haveNativeAxes: false
     };
     if (raw.actions !== null && raw.actions !== undefined) {
@@ -1818,6 +1922,17 @@
       next.extra = { ...raw.extraTiming, index: state.selectedProfile };
       next.haveExtra = true;
     }
+    if (raw.loader !== null && raw.loader !== undefined) {
+      if (!state.loader || typeof raw.loader !== "object")
+        throw Error("Connected firmware does not support the native input policy.");
+      if (!validateLoaderPolicy(raw.loader) ||
+          ![4,6,27,29,44,224,225].includes(raw.loader.jump_key) ||
+          ![4,6,27,29,44,224,225].includes(raw.loader.crouch_key) ||
+          typeof raw.loader.strafe_chord !== "boolean")
+        throw Error("Invalid loader input policy.");
+      next.loader = { ...raw.loader, index: state.selectedProfile };
+      next.haveLoader = true;
+    }
     if (raw.nativeAxes !== null && raw.nativeAxes !== undefined) {
       if (!state.nativeAxes || typeof raw.nativeAxes !== "object" ||
           !["x_percent", "y_percent"].every(field =>
@@ -1841,10 +1956,11 @@
       actions: state.actions ? { ...state.actions, bindings: state.actions.bindings.slice() } : null,
       timing: state.actionTiming ? { ...state.actionTiming } : null,
       extra: state.extraTiming ? { ...state.extraTiming } : null,
+      loader: state.loader ? { ...state.loader } : null,
       nativeAxes: state.nativeAxes ? { ...state.nativeAxes } : null
     };
     let profileWritten = false, actionsWritten = false, timingWritten = false;
-    let extraWritten = false, nativeAxesWritten = false;
+    let extraWritten = false, loaderWritten = false, nativeAxesWritten = false;
     try {
       await invoke("write_profile", { profile: next.profile });
       profileWritten = true;
@@ -1860,6 +1976,10 @@
         await invoke("write_action_extra_timing", { timing: next.extra });
         extraWritten = true;
       }
+      if (next.haveLoader) {
+        await invoke("write_action_loader", { loader: next.loader });
+        loaderWritten = true;
+      }
       if (next.haveNativeAxes) {
         await invoke("write_native_axes", { scale: next.nativeAxes });
         nativeAxesWritten = true;
@@ -1869,12 +1989,14 @@
       state.actions = next.actions;
       state.actionTiming = next.timing;
       state.extraTiming = next.extra;
+      state.loader = next.loader;
       state.nativeAxes = next.nativeAxes;
       state.unsaved = true;
       syncProfileToForm();
       renderActionBindings();
       renderActionTiming();
       renderExtraTiming();
+      renderActionLoader();
       renderNativeAxes();
       updateConnectionUi();
       showToast("Profile imported live. Save to device to persist.");
@@ -1883,6 +2005,7 @@
       if (epoch === state.writeEpoch) {
         for (const [written, command, value] of [
           [nativeAxesWritten, "write_native_axes", {scale: before.nativeAxes}],
+          [loaderWritten, "write_action_loader", {loader: before.loader}],
           [extraWritten, "write_action_extra_timing", {timing: before.extra}],
           [timingWritten, "write_action_timing", {timing: before.timing}],
           [actionsWritten, "write_action_bindings", {actions: before.actions}],
@@ -1895,11 +2018,13 @@
         state.actions = before.actions;
         state.actionTiming = before.timing;
         state.extraTiming = before.extra;
+        state.loader = before.loader;
         state.nativeAxes = before.nativeAxes;
         syncProfileToForm();
         renderActionBindings();
         renderActionTiming();
         renderExtraTiming();
+        renderActionLoader();
         renderNativeAxes();
         updateConnectionUi();
       }
@@ -1950,6 +2075,7 @@
     wireActionBindings();
     wireActionTiming();
     wireExtraTiming();
+    wireActionLoader();
     wireNativeAxes();
     wireProfileBackup();
     wireTrace();
@@ -2090,6 +2216,7 @@
           state.actions = null;
           state.actionTiming = null;
           state.extraTiming = null;
+    state.loader = null;
           state.nativeAxes = null;
         }
         showToast(errorMessage(error) + (resetApplied ? " Reconnect to verify the reset." : ""), true);
@@ -2133,6 +2260,7 @@
       state.actions = null;
       state.actionTiming = null;
       state.extraTiming = null;
+    state.loader = null;
       state.nativeAxes = null;
       state.captureAction = null;
       state.unsaved = false;

@@ -303,7 +303,7 @@
           <div>
             <span class="panel-kicker">Native HID mode only</span>
             <h3>Movement action controls</h3>
-            <p>Use Ctrl+Alt+G for native HID. Each action has one configurable trigger. All actions are manually activated; the bridge does not detect game context, inventory state, or enemy position. Tap Strafe additionally requires held physical A/D.</p>
+            <p>Use Ctrl+Alt+G for native HID. The Strafer can activate on an LCtrl+Space hold chord or Neo's own key. Each action has one independent trigger. Tap Strafe still requires physical A/D. Game-state sensing is not available.</p>
           </div>
           <label class="switch">
             <input id="actions-master" type="checkbox" disabled />
@@ -313,6 +313,69 @@
         </div>
         <p id="actions-support" class="actions-support" role="status">Connect a compatible s3pad to edit action keys.</p>
         <div id="action-bindings-list" class="action-bindings-list" aria-label="Movement action bindings"></div>
+        <article class="panel action-timing-panel">
+          <div class="panel-heading"><div>
+            <span class="panel-kicker">USB HID input engine · Device-backed</span>
+            <h3>Strafer, Superglide &amp; input policy</h3>
+            <p>Reconstructed from observed loader input semantics, not a copy of its proprietary algorithm. Pulse timing is quantized by ESP32 USB report delivery; FPS target does not read the game's FPS.</p>
+          </div></div>
+          <p id="action-loader-support" class="field-hint" role="status">Connect updated s3pad firmware.</p>
+          <div class="action-timing-grid">
+            <div class="action-timing-field">
+              <label for="loader-strafe-chord"><strong>Strafer activation</strong><small>Hold both chord keys; release either to stop, or use the bound Neo key</small></label>
+              <select id="loader-strafe-chord" class="action-loader-input" disabled>
+                <option value="1">Left Ctrl + Space (hold)</option>
+                <option value="0">Neo action key (hold)</option>
+              </select>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-strafe-directions"><strong>Direction count</strong><small>Cardinal W/A/S/D only or eight-way diagonals</small></label>
+              <select id="loader-strafe-directions" class="action-loader-input" disabled>
+                <option value="4">Four directions</option>
+                <option value="8">Eight directions</option>
+              </select>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-fps-target"><strong>Superglide FPS target</strong><small>0 = legacy manual stagger; 60–360 = one target-frame gap</small></label>
+              <input id="loader-fps-target" class="action-loader-input" type="number" inputmode="numeric" min="0" max="360" step="1" value="140" disabled />
+              <output id="loader-fps-info" for="loader-fps-target">7.14 ms per frame</output>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-socd-policy"><strong>Opposite-direction policy</strong><small>Last-input priority restores previously held direction when released</small></label>
+              <select id="loader-socd-policy" class="action-loader-input" disabled>
+                <option value="0">Off · physical passthrough</option>
+                <option value="1">Neutral on conflict</option>
+                <option value="2">Last physical input wins</option>
+              </select>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-jump-key"><strong>Superglide jump output</strong><small>Independent of the action activation key</small></label>
+              <select id="loader-jump-key" class="action-loader-input" disabled>
+                <option value="44">Space</option><option value="6">C</option>
+                <option value="27">X</option><option value="29">Z</option>
+                <option value="224">Left Ctrl</option><option value="225">Left Shift</option>
+              </select>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-crouch-key"><strong>Superglide crouch output</strong><small>Set to C for Weave-style output, or keep Left Ctrl with a C trigger</small></label>
+              <select id="loader-crouch-key" class="action-loader-input" disabled>
+                <option value="224">Left Ctrl</option><option value="6">C</option>
+                <option value="27">X</option><option value="29">Z</option>
+                <option value="44">Space</option><option value="225">Left Shift</option>
+              </select>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-jump-press"><strong>Jump press duration</strong><small>USB-visible pulse; must be shorter than one target frame</small></label>
+              <input id="loader-jump-press" class="action-loader-input" type="number" inputmode="numeric" min="1" max="30" step="1" value="2" disabled />
+              <output>ms</output>
+            </div>
+            <div class="action-timing-field">
+              <label for="loader-crouch-press"><strong>Crouch press duration</strong><small>Separate, explicitly released pulse</small></label>
+              <input id="loader-crouch-press" class="action-loader-input" type="number" inputmode="numeric" min="1" max="30" step="1" value="2" disabled />
+              <output>ms</output>
+            </div>
+          </div>
+        </article>
         <article class="panel action-timing-panel">
           <div class="panel-heading">
             <div>
