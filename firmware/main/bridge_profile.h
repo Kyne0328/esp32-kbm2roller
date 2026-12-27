@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "native_action_loader.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -145,6 +146,11 @@ esp_err_t bridge_action_timing_set(uint8_t index, const bridge_action_timing_t *
 esp_err_t bridge_action_extra_timing_get(uint8_t index, bridge_action_extra_timing_t *out);
 esp_err_t bridge_action_extra_timing_get_active(bridge_action_extra_timing_t *out);
 esp_err_t bridge_action_extra_timing_set(uint8_t index, const bridge_action_extra_timing_t *timing);
+
+/* Independent native input policy: pulse timings, held strafer, SOCD. */
+esp_err_t bridge_action_loader_get(uint8_t index, native_action_loader_t *out);
+esp_err_t bridge_action_loader_get_active(native_action_loader_t *out);
+esp_err_t bridge_action_loader_set(uint8_t index, const native_action_loader_t *settings);
 
 #ifdef __cplusplus
 }

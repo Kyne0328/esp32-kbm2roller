@@ -422,6 +422,9 @@ static void mapper_task(void *arg)
                 }
                 if (memcmp(&config, &actions.config, sizeof(config)) != 0)
                     movement_actions_set_config(&actions, &config);
+                native_action_loader_t loader;
+                if (bridge_action_loader_get_active(&loader) == ESP_OK)
+                    movement_actions_set_loader(&actions, &loader);
             } else movement_actions_reset(&actions);
 #endif
             if (diag_output) {

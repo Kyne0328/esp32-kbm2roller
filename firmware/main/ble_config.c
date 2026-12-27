@@ -113,6 +113,9 @@ static ble_uuid128_t s_native_axes_uuid = BLE_UUID128_INIT(
 static ble_uuid128_t s_action_keys_v2_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x17, 0x14, 0x64, 0xf3);
+static ble_uuid128_t s_action_loader_uuid = BLE_UUID128_INIT(
+    0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
+    0x40, 0x42, 0xb0, 0x00, 0x19, 0x14, 0x64, 0xf3);
 static ble_uuid128_t s_action_extra_timing_uuid = BLE_UUID128_INIT(
     0xbc, 0x8a, 0xbf, 0x45, 0xca, 0x05, 0x50, 0xba,
     0x40, 0x42, 0xb0, 0x00, 0x18, 0x14, 0x64, 0xf3);
@@ -830,6 +833,47 @@ static int action_extra_timing_access(uint16_t conn_handle, uint16_t attr_handle
     }
     return BLE_ATT_ERR_UNLIKELY;
 }
+/* v1 action-loader settings (11 bytes, default ATT MTU).
+ * [version, profile, fps_LE16, jump_key, crouch_key,
+ *  jump_ms, crouch_ms, strafe_chord, directions, socd_policy]. */
+static int action_loader_access(uint16_t conn_handle, uint16_t attr_handle,
+                                struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle; (void)attr_handle; (void)arg;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        native_action_loader_t s;
+        if (bridge_action_loader_get(s_edit_profile, &s) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        uint8_t pkt[11] = {1, s_edit_profile};
+        put_u16(pkt + 2, s.fps_target);
+        pkt[4] = s.jump_key;
+        pkt[5] = s.crouch_key;
+        pkt[6] = s.jump_press_ms;
+        pkt[7] = s.crouch_press_ms;
+        pkt[8] = s.strafe_chord;
+        pkt[9] = s.strafe_directions;
+        pkt[10] = s.socd_policy;
+        return append_flat(ctxt->om, pkt, sizeof(pkt));
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t pkt[11];
+        const int rc = copy_write(ctxt, pkt, sizeof(pkt));
+        if (rc) return rc;
+        if (pkt[0] != 1 || pkt[1] != s_edit_profile)
+            return BLE_ATT_ERR_UNLIKELY;
+        native_action_loader_t s = {
+            .fps_target = get_u16(pkt + 2), .jump_key = pkt[4],
+            .crouch_key = pkt[5], .jump_press_ms = pkt[6],
+            .crouch_press_ms = pkt[7], .strafe_chord = pkt[8],
+            .strafe_directions = pkt[9], .socd_policy = pkt[10]
+        };
+        if (bridge_action_loader_set(s_edit_profile, &s) != ESP_OK)
+            return BLE_ATT_ERR_UNLIKELY;
+        s_dirty = true;
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
 #endif
 
 
@@ -1299,6 +1343,12 @@ static const struct ble_gatt_svc_def s_config_svcs[] = {
             {
                 .uuid = &s_action_keys_v2_uuid.u,
                 .access_cb = actions_v2_access,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
+                         BLE_GATT_CHR_F_WRITE_ENC,
+            },
+            {
+                .uuid = &s_action_loader_uuid.u,
+                .access_cb = action_loader_access,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
                          BLE_GATT_CHR_F_WRITE_ENC,
             },

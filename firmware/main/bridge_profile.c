@@ -29,6 +29,7 @@ static const char *NVS_PROFILES = "profiles_v8";
 static const char *NVS_ACTIONS = "action_keys_2";
 static const char *NVS_ACTIONS_V1 = "action_keys_1";
 static const char *NVS_ACTION_EXTRA_TIMING = "action_ext_1";
+static const char *NVS_ACTION_LOADER = "action_load_1";
 static const char *NVS_ACTION_TIMING = "action_timing_1";
 static const char *NVS_NATIVE_SCALE = "native_axes_1";
 static const char *NVS_PROFILES_V7 = "profiles_v7";
@@ -152,6 +153,11 @@ typedef struct {
     bridge_action_extra_timing_t profiles[BRIDGE_PROFILE_COUNT];
 } action_extra_timing_store_t;
 static action_extra_timing_store_t s_extra_timings;
+typedef struct {
+    uint8_t version;
+    native_action_loader_t profiles[BRIDGE_PROFILE_COUNT];
+} action_loader_store_t;
+static action_loader_store_t s_action_loader;
 typedef struct {
     uint8_t version;
     bridge_action_timing_t profiles[BRIDGE_PROFILE_COUNT];
@@ -359,6 +365,47 @@ esp_err_t bridge_action_extra_timing_set(uint8_t index, const bridge_action_extr
     return ESP_OK;
 }
 
+static native_action_loader_t action_loader_defaults(void)
+{
+    return (native_action_loader_t){
+        .fps_target = 140, .jump_key = 0x2c, .crouch_key = 0xe0,
+        .jump_press_ms = 2, .crouch_press_ms = 2,
+        .strafe_chord = 1, .strafe_directions = 8, .socd_policy = 0
+    };
+}
+static bool action_loader_store_valid(const action_loader_store_t *store)
+{
+    if (!store || store->version != 1) return false;
+    for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i)
+        if (!native_action_loader_valid(&store->profiles[i])) return false;
+    return true;
+}
+esp_err_t bridge_action_loader_get(uint8_t index, native_action_loader_t *out)
+{
+    if (!out || index >= BRIDGE_PROFILE_COUNT) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_action_loader.profiles[index];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_loader_get_active(native_action_loader_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    *out = s_action_loader.profiles[s_active];
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+esp_err_t bridge_action_loader_set(uint8_t index, const native_action_loader_t *settings)
+{
+    if (index >= BRIDGE_PROFILE_COUNT || !native_action_loader_valid(settings))
+        return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_mux);
+    s_action_loader.profiles[index] = *settings;
+    taskEXIT_CRITICAL(&s_mux);
+    return ESP_OK;
+}
+
 static bridge_action_timing_t action_timing_defaults(void)
 {
     bridge_action_timing_t t = {
@@ -537,12 +584,14 @@ static void load_defaults(void)
     s_actions.version = 2;
     s_action_timings.version = 1;
     s_extra_timings.version = 1;
+    s_action_loader.version = 1;
     s_native_scales.version = 1;
     for (uint8_t i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
         s_native_scales.profiles[i] = (bridge_native_scale_t){100, 100};
         s_actions.profiles[i] = action_defaults();
         s_action_timings.profiles[i] = action_timing_defaults();
         s_extra_timings.profiles[i] = action_extra_defaults();
+        s_action_loader.profiles[i] = action_loader_defaults();
     }
     s_active = 1;
     taskEXIT_CRITICAL(&s_mux);
@@ -689,6 +738,7 @@ esp_err_t bridge_profiles_save(void)
     action_store_t action_snapshot;
     action_timing_store_t timing_snapshot;
     action_extra_timing_store_t extra_snapshot;
+    action_loader_store_t loader_snapshot;
     native_scale_store_t native_snapshot;
     uint8_t active;
 #if CONFIG_APP_USB_PROXY
@@ -700,6 +750,7 @@ esp_err_t bridge_profiles_save(void)
     action_snapshot = s_actions;
     timing_snapshot = s_action_timings;
     extra_snapshot = s_extra_timings;
+    loader_snapshot = s_action_loader;
     native_snapshot = s_native_scales;
     active = s_active;
 #if CONFIG_APP_USB_PROXY
@@ -723,6 +774,8 @@ esp_err_t bridge_profiles_save(void)
         err = nvs_set_blob(h, NVS_ACTION_TIMING, &timing_snapshot,
                            sizeof(timing_snapshot));
     }
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_ACTION_LOADER, &loader_snapshot, sizeof(loader_snapshot));
     if (err == ESP_OK)
         err = nvs_set_blob(h, NVS_NATIVE_SCALE, &native_snapshot, sizeof(native_snapshot));
 #if CONFIG_APP_USB_PROXY
@@ -778,6 +831,15 @@ esp_err_t bridge_profiles_init(void)
         extra_size == sizeof(extra_saved) && action_extra_store_valid(&extra_saved)) {
         taskENTER_CRITICAL(&s_mux);
         s_extra_timings = extra_saved;
+        taskEXIT_CRITICAL(&s_mux);
+    }
+
+    action_loader_store_t saved_loader;
+    size_t loader_size = sizeof(saved_loader);
+    if (nvs_get_blob(h, NVS_ACTION_LOADER, &saved_loader, &loader_size) == ESP_OK &&
+        loader_size == sizeof(saved_loader) && action_loader_store_valid(&saved_loader)) {
+        taskENTER_CRITICAL(&s_mux);
+        s_action_loader = saved_loader;
         taskEXIT_CRITICAL(&s_mux);
     }
 
@@ -1036,6 +1098,7 @@ esp_err_t bridge_profile_reset(uint8_t index)
     s_actions.profiles[index] = action_defaults();
     s_action_timings.profiles[index] = action_timing_defaults();
     s_extra_timings.profiles[index] = action_extra_defaults();
+    s_action_loader.profiles[index] = action_loader_defaults();
     s_native_scales.profiles[index] = (bridge_native_scale_t){100, 100};
     taskEXIT_CRITICAL(&s_mux);
     return ESP_OK;
@@ -1066,11 +1129,13 @@ esp_err_t bridge_profile_reset_persist(uint8_t index)
     action_store_t persisted_actions = {.version = 2};
     action_timing_store_t persisted_timings = {.version = 1};
     action_extra_timing_store_t persisted_extra = {.version = 1};
+    action_loader_store_t persisted_loader = {.version = 1};
     native_scale_store_t persisted_native = {.version = 1};
     for (unsigned i = 0; i < BRIDGE_PROFILE_COUNT; ++i) {
         persisted_actions.profiles[i] = action_defaults();
         persisted_timings.profiles[i] = action_timing_defaults();
         persisted_extra.profiles[i] = action_extra_defaults();
+        persisted_loader.profiles[i] = action_loader_defaults();
         persisted_native.profiles[i] = (bridge_native_scale_t){100, 100};
     }
 
@@ -1110,6 +1175,15 @@ esp_err_t bridge_profile_reset_persist(uint8_t index)
         persisted_extra = saved_extra;
     } else if (err != ESP_ERR_NVS_NOT_FOUND) goto exit_reset;
 
+    action_loader_store_t saved_loader;
+    size = sizeof(saved_loader);
+    err = nvs_get_blob(h, NVS_ACTION_LOADER, &saved_loader, &size);
+    if (err == ESP_OK) {
+        if (size != sizeof(saved_loader) || !action_loader_store_valid(&saved_loader))
+            goto invalid_reset_store;
+        persisted_loader = saved_loader;
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) goto exit_reset;
+
     native_scale_store_t saved_native;
     size = sizeof(saved_native);
     err = nvs_get_blob(h, NVS_NATIVE_SCALE, &saved_native, &size);
@@ -1126,6 +1200,7 @@ esp_err_t bridge_profile_reset_persist(uint8_t index)
     persisted_actions.profiles[index] = action_defaults();
     persisted_timings.profiles[index] = action_timing_defaults();
     persisted_extra.profiles[index] = action_extra_defaults();
+    persisted_loader.profiles[index] = action_loader_defaults();
     persisted_native.profiles[index] = (bridge_native_scale_t){100, 100};
 
     err = nvs_set_blob(h, NVS_PROFILES, &persisted_profiles,
@@ -1139,6 +1214,9 @@ esp_err_t bridge_profile_reset_persist(uint8_t index)
     if (err == ESP_OK)
         err = nvs_set_blob(h, NVS_ACTION_EXTRA_TIMING, &persisted_extra,
                            sizeof(persisted_extra));
+    if (err == ESP_OK)
+        err = nvs_set_blob(h, NVS_ACTION_LOADER, &persisted_loader,
+                           sizeof(persisted_loader));
     if (err == ESP_OK)
         err = nvs_set_blob(h, NVS_NATIVE_SCALE, &persisted_native,
                            sizeof(persisted_native));

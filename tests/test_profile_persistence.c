@@ -94,6 +94,14 @@ int main(void) {
     assert(bridge_profile_set(0, &p0) == ESP_OK);
     bridge_action_extra_timing_t extra0;
     assert(bridge_action_extra_timing_get(0, &extra0) == ESP_OK);
+    native_action_loader_t loader0;
+    assert(bridge_action_loader_get(0, &loader0) == ESP_OK);
+    const uint16_t baseline_fps = loader0.fps_target;
+    assert(baseline_fps == 140);
+    loader0.fps_target = 120;
+    assert(bridge_action_loader_set(0, &loader0) == ESP_OK);
+    assert(bridge_action_loader_get(0, &loader0) == ESP_OK);
+    assert(loader0.fps_target == 120);
     const uint16_t baseline_cadence = extra0.loot_cadence_ms;
     extra0.loot_cadence_ms = baseline_cadence + 75;
     assert(bridge_action_extra_timing_set(0, &extra0) == ESP_OK);
@@ -103,6 +111,8 @@ int main(void) {
     assert(p0.mouse_scale_div == baseline_mouse + 25);
     assert(bridge_action_extra_timing_get(0, &extra0) == ESP_OK);
     assert(extra0.loot_cadence_ms == baseline_cadence + 75);
+    assert(bridge_action_loader_get(0, &loader0) == ESP_OK);
+    assert(loader0.fps_target == 120);
     assert(bridge_profile_get(1, &p1) == ESP_OK);
     assert(p1.wasd_attack_ms == baseline_attack);
 
@@ -112,6 +122,8 @@ int main(void) {
     assert(p0.mouse_scale_div == baseline_mouse);
     assert(bridge_action_extra_timing_get(0, &extra0) == ESP_OK);
     assert(extra0.loot_cadence_ms == baseline_cadence);
+    assert(bridge_action_loader_get(0, &loader0) == ESP_OK);
+    assert(loader0.fps_target == baseline_fps);
     assert(bridge_profile_get(1, &p1) == ESP_OK);
     assert(p1.wasd_attack_ms == baseline_attack);
 
