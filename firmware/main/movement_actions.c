@@ -265,8 +265,12 @@ static void steer_strafe(movement_actions_t *e, hid_input_state_t *out,
         /* Four-way mode uses the most recently requested axis, not a
          * predefined rotation. Hold the previous axis on simultaneous ties. */
         const uint8_t rising = (uint8_t)(physical & ~previous_physical);
-        const bool new_vertical = (rising & 5u) != 0;
-        const bool new_horizontal = (rising & 10u) != 0;
+        /* Adding the opposite key to an already selected direction must
+         * NOT steal focus from the currently steered cardinal axis. */
+        const bool new_vertical = (rising & 5u) != 0 &&
+                                  (physical & 5u) != 5u;
+        const bool new_horizontal = (rising & 10u) != 0 &&
+                                    (physical & 10u) != 10u;
         if (new_vertical && !new_horizontal) e->strafe_last_axis = 2;
         else if (new_horizontal && !new_vertical) e->strafe_last_axis = 1;
         else if (!e->strafe_last_axis) e->strafe_last_axis = 2;

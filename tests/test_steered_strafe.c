@@ -116,6 +116,17 @@ int main(void)
     p.keys[3] = 0;
     o = step(&e,p,8); assert(has(&o,W) && !has(&o,D));
 
+    /* A conflicting opposite press must not steal the OTHER axis in
+     * four-way mode: W is active, pressing D over A keeps W selected. */
+    setup(&e,4,0,true);
+    p = (hid_input_state_t){.keyboard_connected=true,.modifiers=LCTRL,
+                             .keys={SPACE,A}};
+    o = step(&e,p,0); assert(has(&o,A));
+    p.keys[2] = W;
+    o = step(&e,p,1); assert(has(&o,W) && !has(&o,A));
+    p.keys[3] = D;  /* A+D conflict, last cardinal output remains W. */
+    o = step(&e,p,2); assert(has(&o,W) && !has(&o,A) && !has(&o,D));
+
     /* Bound-key activation still works when the Ctrl+Space chord is off. */
     setup(&e,8,0,false);
     p = (hid_input_state_t){.keyboard_connected=true,.keys={F7,D}};
