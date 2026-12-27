@@ -72,7 +72,7 @@ static void apply_socd(movement_actions_t *e, hid_input_state_t *out,
         else if (physical_mask & 4u) e->last_vertical = KEY_S;
         else e->last_vertical = 0;
     }
-    if (!e->loader.socd_policy) return;
+    if (!e->enabled || !e->loader.socd_policy) return;
     if ((physical_mask & 10u) == 10u) {
         if (e->loader.socd_policy == 1 || !e->last_horizontal) {
             remove_key(out, KEY_A); remove_key(out, KEY_D);
@@ -143,8 +143,16 @@ void movement_actions_set_config(movement_actions_t *e,
 void movement_actions_set_loader(movement_actions_t *e,
                                  const native_action_loader_t *settings)
 {
-    if (!e || !native_action_loader_valid(settings) ||
-        memcmp(&e->loader, settings, sizeof(e->loader)) == 0) return;
+    if (!e || !native_action_loader_valid(settings)) return;
+    const native_action_loader_t *old = &e->loader;
+    if (old->fps_target == settings->fps_target &&
+        old->jump_key == settings->jump_key &&
+        old->crouch_key == settings->crouch_key &&
+        old->jump_press_ms == settings->jump_press_ms &&
+        old->crouch_press_ms == settings->crouch_press_ms &&
+        old->strafe_chord == settings->strafe_chord &&
+        old->strafe_directions == settings->strafe_directions &&
+        old->socd_policy == settings->socd_policy) return;
     movement_actions_reset(e);
     e->loader = *settings;
 }
