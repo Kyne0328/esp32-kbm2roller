@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "input_state.h"
+#include "native_action_loader.h"
 
 #define MOVEMENT_ACTION_COUNT 13u
 
@@ -45,12 +46,16 @@ typedef struct {
 
 typedef struct {
     movement_actions_config_t config;
+    native_action_loader_t loader;
     /* 0=off, 0x80=Mouse4, 0x81=Mouse5. All other values are HID usage codes. */
     uint8_t bindings[MOVEMENT_ACTION_COUNT];
     bool enabled;
     movement_action_kind_t active;
     int64_t started_us;
     uint16_t previous_mask;
+    uint8_t physical_wasd_mask;
+    uint8_t last_horizontal;  /* HID A/D key selected by most recent physical press. */
+    uint8_t last_vertical;    /* HID W/S key selected by most recent physical press. */
     uint32_t activations[MOVEMENT_ACTION_COUNT];
 } movement_actions_t;
 
@@ -60,5 +65,7 @@ void movement_actions_set_bindings(movement_actions_t *engine, bool enabled,
                                    const uint8_t bindings[MOVEMENT_ACTION_COUNT]);
 void movement_actions_set_config(movement_actions_t *engine,
                                  const movement_actions_config_t *config);
+void movement_actions_set_loader(movement_actions_t *engine,
+                                 const native_action_loader_t *loader);
 void movement_actions_step(movement_actions_t *engine, hid_input_state_t *out,
                            int64_t now_us);

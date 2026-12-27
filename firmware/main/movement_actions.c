@@ -25,10 +25,64 @@ static bool append_key(hid_input_state_t *out, uint8_t key)
     /* Never evict a physically held key to make room for a macro. */
     return false;
 }
-static bool physical_movement(const hid_input_state_t *in)
+static bool is_wasd(uint8_t key)
 {
-    return has_key(in, KEY_W) || has_key(in, KEY_A) ||
-           has_key(in, KEY_S) || has_key(in, KEY_D);
+    return key == KEY_W || key == KEY_A || key == KEY_S || key == KEY_D;
+}
+static void remove_key(hid_input_state_t *out, uint8_t key)
+{
+    for (unsigned i = 0; i < HID_KEYS_MAX; ++i)
+        if (out->keys[i] == key) out->keys[i] = 0;
+}
+static void output_key(hid_input_state_t *out, uint8_t key)
+{
+    if (key >= 0xe0 && key <= 0xe7)
+        out->modifiers |= (uint8_t)(1u << (key - 0xe0));
+    else
+        append_key(out, key);
+}
+static uint8_t physical_wasd(const hid_input_state_t *physical)
+{
+    return (has_key(physical, KEY_W) ? 1u : 0u) |
+           (has_key(physical, KEY_A) ? 2u : 0u) |
+           (has_key(physical, KEY_S) ? 4u : 0u) |
+           (has_key(physical, KEY_D) ? 8u : 0u);
+}
+/* SOCD last-pressed is derived from PHYSICAL transitions only, never synthetic
+ * frames. When opposite keys arrive together without an order, neutral wins. */
+static void apply_socd(movement_actions_t *e, hid_input_state_t *out,
+                       uint8_t physical_mask)
+{
+    const uint8_t rising = (uint8_t)(physical_mask & ~e->physical_wasd_mask);
+    if ((rising & 10u) == 2u) e->last_horizontal = KEY_A;
+    else if ((rising & 10u) == 8u) e->last_horizontal = KEY_D;
+    else if ((rising & 10u) == 10u) e->last_horizontal = 0;
+    if ((rising & 5u) == 1u) e->last_vertical = KEY_W;
+    else if ((rising & 5u) == 4u) e->last_vertical = KEY_S;
+    else if ((rising & 5u) == 5u) e->last_vertical = 0;
+
+    e->physical_wasd_mask = physical_mask;
+    if (!((physical_mask & 10u) == 10u)) {
+        if (physical_mask & 2u) e->last_horizontal = KEY_A;
+        else if (physical_mask & 8u) e->last_horizontal = KEY_D;
+        else e->last_horizontal = 0;
+    }
+    if (!((physical_mask & 5u) == 5u)) {
+        if (physical_mask & 1u) e->last_vertical = KEY_W;
+        else if (physical_mask & 4u) e->last_vertical = KEY_S;
+        else e->last_vertical = 0;
+    }
+    if (!e->loader.socd_policy) return;
+    if ((physical_mask & 10u) == 10u) {
+        if (e->loader.socd_policy == 1 || !e->last_horizontal) {
+            remove_key(out, KEY_A); remove_key(out, KEY_D);
+        } else remove_key(out, e->last_horizontal == KEY_A ? KEY_D : KEY_A);
+    }
+    if ((physical_mask & 5u) == 5u) {
+        if (e->loader.socd_policy == 1 || !e->last_vertical) {
+            remove_key(out, KEY_W); remove_key(out, KEY_S);
+        } else remove_key(out, e->last_vertical == KEY_W ? KEY_S : KEY_W);
+    }
 }
 static void deactivate(movement_actions_t *e)
 {
@@ -40,12 +94,20 @@ void movement_actions_reset(movement_actions_t *e)
     if (!e) return;
     deactivate(e);
     e->previous_mask = 0;
+    e->physical_wasd_mask = 0;
+    e->last_horizontal = 0;
+    e->last_vertical = 0;
 }
 void movement_actions_init(movement_actions_t *e)
 {
     if (!e) return;
     memset(e, 0, sizeof(*e));
     e->enabled = true;
+    e->loader = (native_action_loader_t) {
+        .fps_target = 0, .jump_key = KEY_SPACE, .crouch_key = 0xe0,
+        .jump_press_ms = 2, .crouch_press_ms = 2,
+        .strafe_chord = 0, .strafe_directions = 8, .socd_policy = 0
+    };
     /* Device defaults are loaded per profile by bridge_profile.c.
      * Standalone engine defaults retain legacy F6-F10 for old host tests. */
     for (unsigned i = 0; i < 5; ++i) e->bindings[i] = KEY_F6 + i;
@@ -78,6 +140,14 @@ void movement_actions_set_config(movement_actions_t *e,
     e->config = *c;
     deactivate(e);
 }
+void movement_actions_set_loader(movement_actions_t *e,
+                                 const native_action_loader_t *settings)
+{
+    if (!e || !native_action_loader_valid(settings) ||
+        memcmp(&e->loader, settings, sizeof(e->loader)) == 0) return;
+    movement_actions_reset(e);
+    e->loader = *settings;
+}
 static int64_t elapsed_ms(const movement_actions_t *e, int64_t now_us)
 {
     return now_us <= e->started_us ? 0 : (now_us - e->started_us) / 1000;
@@ -103,6 +173,11 @@ static uint16_t trigger_mask(const movement_actions_t *e, const hid_input_state_
     if (!e->enabled) return 0;
     uint16_t mask = 0;
     for (unsigned i = 0; i < MOVEMENT_ACTION_COUNT; ++i) {
+        if (i == MOVEMENT_ACTION_NEO_STRAFE - 1 && e->loader.strafe_chord) {
+            if ((in->modifiers & MOD_LEFT_CTRL) && has_key(in, KEY_SPACE))
+                mask |= (uint16_t)(1u << i);
+            continue;
+        }
         const uint8_t key = e->bindings[i];
         if ((key && key < 0x80 && has_key(in, key)) ||
             (key == 0x80 && (in->mouse_buttons & 0x08)) ||
@@ -114,7 +189,13 @@ static uint16_t trigger_mask(const movement_actions_t *e, const hid_input_state_
 static void consume_triggers(const movement_actions_t *e, hid_input_state_t *out)
 {
     if (!e->enabled) return;
+    if (e->loader.strafe_chord && (out->modifiers & MOD_LEFT_CTRL) &&
+        has_key(out, KEY_SPACE)) {
+        out->modifiers &= (uint8_t)~MOD_LEFT_CTRL;
+        remove_key(out, KEY_SPACE);
+    }
     for (unsigned i = 0; i < MOVEMENT_ACTION_COUNT; ++i) {
+        if (i == MOVEMENT_ACTION_NEO_STRAFE - 1 && e->loader.strafe_chord) continue;
         const uint8_t key = e->bindings[i];
         if (!key) continue;
         if (key == 0x80) { out->mouse_buttons &= (uint8_t)~0x08u; continue; }
@@ -132,10 +213,20 @@ static bool held_action(movement_action_kind_t kind)
            kind == MOVEMENT_ACTION_TURBO_LOOT ||
            kind == MOVEMENT_ACTION_SPAM_INSPECT;
 }
+/* Operate on the outbound COPY only: replace WASD for the current phase,
+ * preserve every unrelated physical key, and restore naturally on cancellation.
+ * If the report cannot fit all synthetic keys, keep the original report. */
 static void append_phase(hid_input_state_t *out, const uint8_t *keys, unsigned count)
 {
-    if (physical_movement(out)) return;
-    for (unsigned k = 0; k < count; ++k) if (keys[k]) append_key(out, keys[k]);
+    hid_input_state_t backup = *out;
+    for (unsigned i = 0; i < HID_KEYS_MAX; ++i)
+        if (is_wasd(out->keys[i])) out->keys[i] = 0;
+    for (unsigned k = 0; k < count; ++k) {
+        if (keys[k] && !append_key(out, keys[k])) {
+            *out = backup;
+            return;
+        }
+    }
 }
 void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_t now_us)
 {
@@ -143,6 +234,8 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
     const uint16_t mask = trigger_mask(e, out);
     const uint16_t rising = (uint16_t)(mask & ~e->previous_mask);
     const bool escape = has_key(out, KEY_ESCAPE);
+    const uint8_t physical_mask = physical_wasd(out);
+    apply_socd(e, out, physical_mask);
     consume_triggers(e, out);
     e->previous_mask = mask;
     if ((!out->keyboard_connected && !out->mouse_connected) ||
@@ -174,12 +267,16 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
             append_key(out, KEY_W);
         break;
     case MOVEMENT_ACTION_NEO_STRAFE: {
-        static const uint8_t phases[8][2] = {
+        static const uint8_t phases8[8][2] = {
             {KEY_W, 0}, {KEY_W, KEY_D}, {KEY_D, 0}, {KEY_D, KEY_S},
             {KEY_S, 0}, {KEY_S, KEY_A}, {KEY_A, 0}, {KEY_A, KEY_W}
         };
-        const unsigned phase = (unsigned)((t / e->config.neo_step_ms) % 8);
-        append_phase(out, phases[phase], 2);
+        static const uint8_t phases4[4][2] = {
+            {KEY_W, 0}, {KEY_D, 0}, {KEY_S, 0}, {KEY_A, 0}
+        };
+        const bool eight = e->loader.strafe_directions == 8;
+        const unsigned phase = (unsigned)(t / e->config.neo_step_ms) % (eight ? 8u : 4u);
+        append_phase(out, eight ? phases8[phase] : phases4[phase], 2);
         break;
     }
     case MOVEMENT_ACTION_BUNNY_HOP:
@@ -187,10 +284,24 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
             append_key(out, KEY_SPACE);
         break;
     case MOVEMENT_ACTION_SUPERGLIDE:
-        if (t >= e->config.super_hold_ms) deactivate(e);
+        if (e->loader.fps_target) {
+            /* One nominal target frame between KEY DOWN pulses. The 1ms
+             * mapper and USB endpoint schedule limit output accuracy; this
+             * is NOT synchronized to a running game's rendered frames. */
+            const int64_t us = now_us > e->started_us ? now_us - e->started_us : 0;
+            const int64_t stagger_us =
+                (1000000LL + e->loader.fps_target / 2) / e->loader.fps_target;
+            const int64_t jump_end = (int64_t)e->loader.jump_press_ms * 1000;
+            const int64_t crouch_end =
+                stagger_us + (int64_t)e->loader.crouch_press_ms * 1000;
+            if (us < jump_end) output_key(out, e->loader.jump_key);
+            else if (us >= stagger_us && us < crouch_end)
+                output_key(out, e->loader.crouch_key);
+            else if (us >= crouch_end) deactivate(e);
+        } else if (t >= e->config.super_hold_ms) deactivate(e);
         else {
-            append_key(out, KEY_SPACE);
-            if (t >= e->config.super_stagger_ms) out->modifiers |= MOD_LEFT_CTRL;
+            output_key(out, e->loader.jump_key);
+            if (t >= e->config.super_stagger_ms) output_key(out, e->loader.crouch_key);
         }
         break;
     case MOVEMENT_ACTION_MANTLE_JUMP: {
@@ -239,11 +350,9 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
             {KEY_W, KEY_A}, {KEY_W, 0}, {KEY_W, KEY_D}, {KEY_W, 0}
         };
         const unsigned step = (unsigned)((t / e->config.raf_step_ms) % 4);
-        if (!physical_movement(out)) {
-            append_phase(out, phases[step], 2);
-            if (step == 0 && t % e->config.raf_step_ms < e->config.utility_press_ms)
-                append_key(out, KEY_SPACE);
-        }
+        append_phase(out, phases[step], 2);
+        if (step == 0 && t % e->config.raf_step_ms < e->config.utility_press_ms)
+            append_key(out, KEY_SPACE);
         break;
     }
     case MOVEMENT_ACTION_TURBO_LOOT:
