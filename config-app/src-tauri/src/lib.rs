@@ -32,6 +32,7 @@ const HOST_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140a_00b0_4240_ba50_05
 const ACTION_BINDINGS_UUID: Uuid = Uuid::from_u128(0xf364140b_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_BINDINGS_V2_UUID: Uuid = Uuid::from_u128(0xf3641417_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_EXTRA_TIMING_UUID: Uuid = Uuid::from_u128(0xf3641418_00b0_4240_ba50_05ca45bf8abc);
+const ACTION_LOADER_UUID: Uuid = Uuid::from_u128(0xf3641419_00b0_4240_ba50_05ca45bf8abc);
 const ACTION_TIMING_UUID: Uuid = Uuid::from_u128(0xf364140c_00b0_4240_ba50_05ca45bf8abc);
 const TRANSITION_DIAGNOSTICS_UUID: Uuid = Uuid::from_u128(0xf364140d_00b0_4240_ba50_05ca45bf8abc);
 const TRACE_CONTROL_UUID: Uuid = Uuid::from_u128(0xf364140e_00b0_4240_ba50_05ca45bf8abc);
@@ -73,6 +74,7 @@ struct BleConnection {
     ota_data: Option<Characteristic>,
     action_bindings: Option<Characteristic>,
     action_extra_timing: Option<Characteristic>,
+    action_loader: Option<Characteristic>,
     action_timing: Option<Characteristic>,
     control: Characteristic,
     telemetry: Characteristic,
@@ -364,6 +366,62 @@ fn decode_action_extra_timing(data: &[u8]) -> Result<ActionExtraTiming, String> 
     };
     encode_action_extra_timing(&t)?;
     Ok(t)
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ActionLoader {
+    index: u8,
+    fps_target: u16,
+    jump_key: u8,
+    crouch_key: u8,
+    jump_press_ms: u8,
+    crouch_press_ms: u8,
+    strafe_chord: bool,
+    strafe_directions: u8,
+    socd_policy: u8,
+}
+
+fn valid_loader_output(code: u8) -> bool {
+    ((4..=0x52).contains(&code) && code != 0x29) || (0xe0..=0xe7).contains(&code)
+}
+fn encode_action_loader(v: &ActionLoader) -> Result<[u8; 11], String> {
+    if v.index >= 3
+        || (v.fps_target != 0 && !(60..=360).contains(&v.fps_target))
+        || !valid_loader_output(v.jump_key)
+        || !valid_loader_output(v.crouch_key)
+        || !(1..=30).contains(&v.jump_press_ms)
+        || !(1..=30).contains(&v.crouch_press_ms)
+        || (v.fps_target != 0 && u32::from(v.jump_press_ms) * u32::from(v.fps_target) >= 1000)
+        || ![4, 8].contains(&v.strafe_directions)
+        || v.socd_policy > 2
+    {
+        return Err("invalid native input timing or key assignment".into());
+    }
+    let fps = v.fps_target.to_le_bytes();
+    Ok([
+        1, v.index, fps[0], fps[1], v.jump_key, v.crouch_key,
+        v.jump_press_ms, v.crouch_press_ms, u8::from(v.strafe_chord),
+        v.strafe_directions, v.socd_policy,
+    ])
+}
+fn decode_action_loader(data: &[u8]) -> Result<ActionLoader, String> {
+    if data.len() != 11 || data[0] != 1 || data[8] > 1 {
+        return Err("unsupported action loader packet".into());
+    }
+    let v = ActionLoader {
+        index: data[1],
+        fps_target: u16::from_le_bytes([data[2], data[3]]),
+        jump_key: data[4],
+        crouch_key: data[5],
+        jump_press_ms: data[6],
+        crouch_press_ms: data[7],
+        strafe_chord: data[8] != 0,
+        strafe_directions: data[9],
+        socd_policy: data[10],
+    };
+    encode_action_loader(&v)?;
+    Ok(v)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1221,6 +1279,10 @@ async fn connect_bridge(
             .characteristics()
             .into_iter()
             .find(|ch| ch.uuid == ACTION_EXTRA_TIMING_UUID),
+        action_loader: peripheral
+            .characteristics()
+            .into_iter()
+            .find(|ch| ch.uuid == ACTION_LOADER_UUID),
         action_timing: peripheral
             .characteristics()
             .into_iter()
@@ -2243,6 +2305,63 @@ async fn write_action_extra_timing(
     Ok(())
 }
 
+
+#[tauri::command]
+async fn read_action_loader(
+    index: u8, state: State<'_, AppState>
+) -> Result<Option<ActionLoader>, String> {
+    if index >= 3 {
+        return Err("profile index is out of range".into());
+    }
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let Some(ch) = connection.action_loader.as_ref() else {
+        return Ok(None);
+    };
+    send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
+    let packet = connection.peripheral.read(ch).await
+        .map_err(|e| format!("cannot read native input policy: {e}"))?;
+    let policy = decode_action_loader(&packet)?;
+    if policy.index != index {
+        return Err("device returned wrong native input profile".into());
+    }
+    Ok(Some(policy))
+}
+
+#[tauri::command]
+async fn write_action_loader(
+    loader: ActionLoader, state: State<'_, AppState>
+) -> Result<(), String> {
+    let new_data = encode_action_loader(&loader)?;
+    let guard = state.connection.lock().await;
+    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let ch = connection.action_loader.as_ref()
+        .ok_or_else(|| "update the s3pad firmware to configure loader-style input".to_string())?;
+    send_control(connection, CTRL_SELECT_EDIT, Some(loader.index)).await?;
+    let original = connection.peripheral.read(ch).await
+        .map_err(|e| format!("cannot snapshot native input policy: {e}"))?;
+    if original.len() != new_data.len() {
+        return Err("native input policy schema mismatch".into());
+    }
+    let result: Result<(), String> = async {
+        connection.peripheral.write(ch, &new_data, WriteType::WithResponse).await
+            .map_err(|e| format!("cannot write native input policy: {e}"))?;
+        let readback = connection.peripheral.read(ch).await
+            .map_err(|e| format!("cannot verify native input policy: {e}"))?;
+        if readback != new_data {
+            return Err("native input settings were not retained".into());
+        }
+        Ok(())
+    }.await;
+    if let Err(reason) = result {
+        if connection.peripheral.write(ch, &original, WriteType::WithResponse).await.is_err() {
+            return Err(format!("{reason}; rollback failed, reconnect and verify"));
+        }
+        return Err(format!("{reason}; previous policy restored"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn read_native_axes(
     index: u8,
@@ -2448,6 +2567,8 @@ pub fn run() {
             write_action_timing,
             read_action_extra_timing,
             write_action_extra_timing,
+            read_action_loader,
+            write_action_loader,
             read_native_axes,
             write_native_axes,
             read_profile,
