@@ -46,7 +46,7 @@ int main(void)
     p.keys[3] = D;
     o = step(&e,p,12);
     assert(has(&o,A) && !has(&o,D) && has(&o,E));
-    o = step(&e,p,41);
+    o = step(&e,p,40);
     assert(has(&o,A) && !has(&o,D));
     o = step(&e,p,42); /* Intentional 5ms key-up pulse, NOT a cancelled strafe. */
     assert(!has(&o,A) && !has(&o,D) && e.active == MOVEMENT_ACTION_NEO_STRAFE);
