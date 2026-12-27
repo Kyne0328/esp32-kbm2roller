@@ -303,7 +303,7 @@
           <div>
             <span class="panel-kicker">Native HID mode only</span>
             <h3>Movement action controls</h3>
-            <p>Use Ctrl+Alt+G for native HID. The Strafer can activate on an LCtrl+Space hold chord or Neo's own key. Each action has one independent trigger. Tap Strafe still requires physical A/D. Game-state sensing is not available.</p>
+            <p>Use Ctrl+Alt+G for native HID. Hold LCtrl+Space (or Neo's bound key) to steer with your own WASD. Opposing directions retain the previous selected direction instead of cancelling the Strafer. There is no automatic eight-direction loop. Tap Strafe still requires physical A/D. Game-state sensing is not available.</p>
           </div>
           <label class="switch">
             <input id="actions-master" type="checkbox" disabled />
@@ -317,22 +317,22 @@
           <div class="panel-heading"><div>
             <span class="panel-kicker">USB HID input engine · Device-backed</span>
             <h3>Strafer, Superglide &amp; input policy</h3>
-            <p>Reconstructed from observed loader input semantics, not a copy of its proprietary algorithm. Pulse timing is quantized by ESP32 USB report delivery; FPS target does not read the game's FPS.</p>
+            <p>The Strafer follows physical WASD rather than automatically rotating. Selected directions repeat fresh HID press edges at your configured cadence. Pulse timing is quantized by ESP32 USB report delivery; FPS target does not read the game's FPS.</p>
           </div></div>
           <p id="action-loader-support" class="field-hint" role="status">Connect updated s3pad firmware.</p>
           <div class="action-timing-grid">
             <div class="action-timing-field">
-              <label for="loader-strafe-chord"><strong>Strafer activation</strong><small>Hold both chord keys; release either to stop, or use the bound Neo key</small></label>
+              <label for="loader-strafe-chord"><strong>Strafer activation</strong><small>Hold both chord keys and steer with WASD; release either to stop. Ctrl and Space still reach the game.</small></label>
               <select id="loader-strafe-chord" class="action-loader-input" disabled>
                 <option value="1">Left Ctrl + Space (hold)</option>
                 <option value="0">Neo action key (hold)</option>
               </select>
             </div>
             <div class="action-timing-field">
-              <label for="loader-strafe-directions"><strong>Direction count</strong><small>Cardinal W/A/S/D only or eight-way diagonals</small></label>
+              <label for="loader-strafe-directions"><strong>Steering mode</strong><small>WASD selects the direction. A+D or W+S retains the last resolved direction on that axis.</small></label>
               <select id="loader-strafe-directions" class="action-loader-input" disabled>
-                <option value="4">Four directions</option>
-                <option value="8">Eight directions</option>
+                <option value="4">Four-way: most recently selected axis</option>
+                <option value="8">Eight-way: user-selected diagonals</option>
               </select>
             </div>
             <div class="action-timing-field">
@@ -397,7 +397,7 @@
               <input id="action-tap-duration" class="range action-timing-input" type="range" min="50" max="500" step="1" disabled />
             </div>
             <div class="action-timing-field">
-              <label for="action-neo-step"><strong>Neo direction interval</strong><small>Time in each of eight directional phases</small></label>
+              <label for="action-neo-step"><strong>Strafer press cadence</strong><small>Interval between fresh presses in your selected WASD direction; short releases provide separate key edges.</small></label>
               <output id="action-neo-step-value" for="action-neo-step">—</output>
               <input id="action-neo-step" class="range action-timing-input" type="range" min="5" max="250" step="1" disabled />
             </div>

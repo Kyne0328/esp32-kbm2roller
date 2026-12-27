@@ -9,7 +9,7 @@ does not modify physical reports with action macros.
 | Action | Default trigger | Behavior |
 |---|---|---|
 | Tap Strafe | Mouse5 + physical A/D | Forward pulses while A or D remains physically held |
-| Strafer (Neo preset) | **LCtrl + Space** (hold; configurable) | Four-way or eight-way keyboard direction cycle. Mouse4 works if chord activation is disabled. |
+| Strafer (Neo) | **LCtrl + Space** (hold; configurable) | Physical WASD selects four-way or eight-way movement; opposing directions retain the last selected direction without stopping. Mouse4 works when chord mode is disabled. |
 | Bunny Hop | Z (hold) | Space pulses |
 | Superglide | **C** (tap) | Separate jump and crouch pulses. Default 140 FPS target, output Space then LCtrl; optionally change crouch output to C. |
 | Mantle Jump | X (tap) | Manual mantle-cancel + interact + jumps |
@@ -33,15 +33,33 @@ takes priority in all macros. Modes and link loss reset the sequencer.
 - The firmware executes in the **generic native-HID mode** only. It never installs
   a keyboard hook or calls Windows `SendInput`; those APIs were observed in a
   desktop loader, whereas ESP32-KK emits standard HID reports.
-- The four/eight-direction strafer can use the held **LCtrl + Space** chord. Releasing
-  either cancels immediately on the next input sample. Alternatively, set the
-  mode to its rebindable Neo action key. The fixed direction sequence itself
-  is a deterministic keyboard preset, not proven premium loader parity.
-- Each generated movement phase replaces the WASD keys **only in a copy of the
+- The Strafer is **user-steered**: your physical W/A/S/D controls output, not a
+  predefined circular sequence. Eight-way mode includes diagonals (W+A, W+D,
+  S+A, S+D); four-way chooses the most recently selected cardinal axis.
+  Hold **Left Ctrl + Space** to activate and release either to stop on the next
+  input sample. Both chord keys pass through as physical input, including
+  Space for jumping. Alternatively, set activation to the rebindable Neo
+  action key (Mouse4 by default).
+- If **A+D** overlap while strafing, the last unambiguous A or D continues;
+  if **W+S** overlap, the last unambiguous W or S continues. The axis is not
+  disabled, no automatic reversal is selected, and the press cadence is not
+  restarted by a conflicting key. When an opposing pair is first pressed
+  simultaneously without any history, that axis stays neutral rather than
+  fabricating a direction. Releasing one key selects the remaining key at
+  once. Both axis latches are cleared on activation end or sequencer reset.
+  Releasing every directional key yields neutral output while the chord is held.
+- The existing per-profile **Neo step** setting now means **press cadence**,
+  not phase duration: each user-selected direction creates a repeating key
+  press with a short release of 2–8 ms (bounded one-eighth of the interval).
+  This produces distinct HID key-down edges, and switching directions starts
+  the new direction immediately. The brief release is intentional and does
+  not terminate the Strafer; actual in-game momentum is not measured or
+  guaranteed.
+- Each generated movement press replaces the WASD keys **only in a copy of the
   outbound report**. Nonmovement physical keys are preserved. Cancellation,
-  disconnect, and mode change return to the unmodified physical state. When
-  a phase cannot fit in a six-key boot report, it leaves the original state
-  intact instead of dropping physical keys.
+  disconnect, and mode change return to the unmodified physical state. When a
+  synthetic report cannot fit in a six-key boot report, it leaves the original
+  state intact instead of dropping physical keys.
 - SOCD handling is a separate, optional per-profile physical input policy:
   Off, Neutral (both opposing keys dropped), or Last pressed (A/D and W/S
   independently; a truly simultaneous tie is neutral). A release restores
@@ -82,7 +100,10 @@ conflicts with a new default, the new action is left unbound.
 The native policy characteristic is `f3641419-00b0-4240-ba50-05ca45bf8abc`,
 with eleven bytes: version (1), profile index, LE16 FPS (0 or 60–360), jump
 usage, crouch usage (HID modifiers use 0xE0–0xE7), jump pulse ms, crouch pulse
-ms, chord-enable, direction count (4/8), SOCD policy (0/1/2). NVS uses the
+ms, chord-enable, steering direction mode (4/8), SOCD policy (0/1/2).
+The wire format and NVS layout are unchanged; existing profiles automatically
+use user-steered behavior after flashing this firmware. The separate SOCD
+policy remains applicable to ordinary movement outside the active Strafer. NVS uses the
 independent versioned `action_load_1` key so existing profiles migrate
 without modifying their original schema. New clients read the optional
 characteristic and disable the controls when connected to old firmware.

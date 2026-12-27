@@ -22,7 +22,7 @@
   ];
   const ACTION_DETAILS = [
     "Hold A/D + assigned key · forward pulses",
-    "Eight-direction movement · hold key",
+    "Hold to steer with physical WASD · opposing keys retain last direction",
     "Repeated jump pulses · hold key",
     "Jump / crouch timing · tap once",
     "Mantle-cancel / jump sequence · tap once",
