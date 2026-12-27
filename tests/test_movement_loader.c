@@ -64,15 +64,16 @@ int main(void)
     p.keys[0]=0;
     o=at(&m,p,2000); assert(!has(&o,SPACE) && !has(&o,C));
     o=at(&m,p,7100); assert(!has(&o,C));
-    o=at(&m,p,8000); assert(has(&o,C) && !has(&o,SPACE));
-    o=at(&m,p,10000); assert(!has(&o,C) && m.active==MOVEMENT_ACTION_NONE);
+    o=at(&m,p,8000); assert(!has(&o,C) && !has(&o,SPACE));
+    o=at(&m,p,10000); assert(has(&o,C) && !has(&o,SPACE));
+    o=at(&m,p,12000); assert(!has(&o,C) && m.active==MOVEMENT_ACTION_NONE);
 
     /* Physical jump cannot be released by an action pulse. */
     movement_actions_init(&m); movement_actions_set_loader(&m,&v);
     p=(hid_input_state_t){.keyboard_connected=true,.keys={F9,SPACE}};
     o=at(&m,p,0); assert(has(&o,SPACE));
     p.keys[0]=SPACE; p.keys[1]=0;
-    o=at(&m,p,8000); assert(has(&o,SPACE) && has(&o,C));
+    o=at(&m,p,10000); assert(has(&o,SPACE) && has(&o,C));
 
     /* Superglide trigger C and output C reuse is finite, not stuck. */
     movement_actions_init(&m); movement_actions_set_loader(&m,&v);
@@ -81,10 +82,10 @@ int main(void)
     movement_actions_set_bindings(&m,true,binds);
     p=(hid_input_state_t){.keyboard_connected=true,.keys={C}};
     o=at(&m,p,0); assert(has(&o,SPACE) && !has(&o,C));
-    o=at(&m,p,8000); assert(has(&o,C) && !has(&o,SPACE));
-    o=at(&m,p,10000); assert(!has(&o,C));
+    o=at(&m,p,10000); assert(has(&o,C) && !has(&o,SPACE));
+    o=at(&m,p,12000); assert(!has(&o,C));
     p.keys[0]=0;
-    o=at(&m,p,12000);
+    o=at(&m,p,14000);
     assert(!has(&o,C));
 
     /* SOCD neutral, last-pressed, release restore; simultaneous tie neutral. */

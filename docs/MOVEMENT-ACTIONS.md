@@ -48,7 +48,8 @@ takes priority in all macros. Modes and link loss reset the sequencer.
   the other physically held key. No synthesized keys participate in SOCD
   priority bookkeeping.
 - The FPS-target Superglide mode produces separate jump and crouch pulses,
-  with the second beginning after a nominal `1,000,000 / target_fps` µs. The
+  with the second beginning after the jump release plus a nominal
+  `1,000,000 / target_fps` µs. The
   pulse durations and output key codes are configurable independently of the
   activation key. The default uses **C as the action trigger** and **Left Ctrl
   as the crouch output**, avoiding an accidental implicit change of the user's

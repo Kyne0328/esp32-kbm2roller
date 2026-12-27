@@ -293,17 +293,18 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
         break;
     case MOVEMENT_ACTION_SUPERGLIDE:
         if (e->loader.fps_target) {
-            /* One nominal target frame between KEY DOWN pulses. The 1ms
+            /* One nominal target frame after the jump RELEASE. The 1ms
              * mapper and USB endpoint schedule limit output accuracy; this
              * is NOT synchronized to a running game's rendered frames. */
             const int64_t us = now_us > e->started_us ? now_us - e->started_us : 0;
             const int64_t stagger_us =
                 (1000000LL + e->loader.fps_target / 2) / e->loader.fps_target;
             const int64_t jump_end = (int64_t)e->loader.jump_press_ms * 1000;
+            const int64_t crouch_start = jump_end + stagger_us;
             const int64_t crouch_end =
-                stagger_us + (int64_t)e->loader.crouch_press_ms * 1000;
+                crouch_start + (int64_t)e->loader.crouch_press_ms * 1000;
             if (us < jump_end) output_key(out, e->loader.jump_key);
-            else if (us >= stagger_us && us < crouch_end)
+            else if (us >= crouch_start && us < crouch_end)
                 output_key(out, e->loader.crouch_key);
             else if (us >= crouch_end) deactivate(e);
         } else if (t >= e->config.super_hold_ms) deactivate(e);
