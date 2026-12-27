@@ -12,7 +12,7 @@ typedef struct {
     uint8_t jump_press_ms;    /* Report-scale pulse, never sub-USB-frame */
     uint8_t crouch_press_ms;
     uint8_t strafe_chord;     /* 1 = LCtrl + Space, hold both; 0 = action key */
-    uint8_t strafe_directions;/* 4 cardinal directions or 8 with diagonals */
+    uint8_t strafe_directions;/* physical-steered: 4 cardinal or 8 incl diagonals */
     uint8_t socd_policy;      /* 0 = passthrough, 1 = neutral, 2 = last input */
 } native_action_loader_t;
 

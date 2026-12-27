@@ -56,6 +56,13 @@ typedef struct {
     uint8_t physical_wasd_mask;
     uint8_t last_horizontal;  /* HID A/D key selected by most recent physical press. */
     uint8_t last_vertical;    /* HID W/S key selected by most recent physical press. */
+    /* User-steered output latches: opposing pairs keep the last RESOLVED key,
+     * separate from the independent physical SOCD policy. */
+    uint8_t strafe_horizontal;
+    uint8_t strafe_vertical;
+    uint8_t strafe_last_axis;      /* 1 = horizontal; 2 = vertical */
+    uint8_t strafe_output_mask;    /* Selected W/A/S/D bitmask, not last USB pulse */
+    int64_t strafe_pulse_started_us;
     uint32_t activations[MOVEMENT_ACTION_COUNT];
 } movement_actions_t;
 

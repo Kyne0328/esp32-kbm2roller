@@ -88,6 +88,11 @@ static void deactivate(movement_actions_t *e)
 {
     e->active = MOVEMENT_ACTION_NONE;
     e->started_us = 0;
+    e->strafe_horizontal = 0;
+    e->strafe_vertical = 0;
+    e->strafe_last_axis = 0;
+    e->strafe_output_mask = 0;
+    e->strafe_pulse_started_us = 0;
 }
 void movement_actions_reset(movement_actions_t *e)
 {
@@ -197,11 +202,8 @@ static uint16_t trigger_mask(const movement_actions_t *e, const hid_input_state_
 static void consume_triggers(const movement_actions_t *e, hid_input_state_t *out)
 {
     if (!e->enabled) return;
-    if (e->loader.strafe_chord && (out->modifiers & MOD_LEFT_CTRL) &&
-        has_key(out, KEY_SPACE)) {
-        out->modifiers &= (uint8_t)~MOD_LEFT_CTRL;
-        remove_key(out, KEY_SPACE);
-    }
+    /* A strafe activation chord is physical control input. Preserve
+     * LCtrl and Space on the outbound report so jumping still works. */
     for (unsigned i = 0; i < MOVEMENT_ACTION_COUNT; ++i) {
         if (i == MOVEMENT_ACTION_NEO_STRAFE - 1 && e->loader.strafe_chord) continue;
         const uint8_t key = e->bindings[i];
@@ -236,6 +238,75 @@ static void append_phase(hid_input_state_t *out, const uint8_t *keys, unsigned c
         }
     }
 }
+
+/* Direction is selected by physical WASD, never an automatic phase table.
+ * If both opposing keys are held, maintain the last unambiguous choice.
+ * A pair pressed simultaneously before any choice has no known direction. */
+static uint8_t resolve_strafe_axis(uint8_t physical, uint8_t negative,
+                                   uint8_t positive, uint8_t *last)
+{
+    const uint8_t pair = (uint8_t)(physical & (negative | positive));
+    if (pair == negative) *last = negative;
+    else if (pair == positive) *last = positive;
+    if (pair == (uint8_t)(negative | positive))
+        return (uint8_t)(*last & pair);
+    return pair;
+}
+static void steer_strafe(movement_actions_t *e, hid_input_state_t *out,
+                         uint8_t physical, uint8_t previous_physical,
+                         int64_t now_us)
+{
+    /* The bits match physical_wasd(): W=1, A=2, S=4, D=8. */
+    uint8_t vertical = resolve_strafe_axis(physical, 1u, 4u,
+                                           &e->strafe_vertical);
+    uint8_t horizontal = resolve_strafe_axis(physical, 2u, 8u,
+                                             &e->strafe_horizontal);
+    if (e->loader.strafe_directions == 4 && vertical && horizontal) {
+        /* Four-way mode uses the most recently requested axis, not a
+         * predefined rotation. Hold the previous axis on simultaneous ties. */
+        const uint8_t rising = (uint8_t)(physical & ~previous_physical);
+        const bool new_vertical = (rising & 5u) != 0;
+        const bool new_horizontal = (rising & 10u) != 0;
+        if (new_vertical && !new_horizontal) e->strafe_last_axis = 2;
+        else if (new_horizontal && !new_vertical) e->strafe_last_axis = 1;
+        else if (!e->strafe_last_axis) e->strafe_last_axis = 2;
+        if (e->strafe_last_axis == 1) vertical = 0;
+        else horizontal = 0;
+    } else if (horizontal && !vertical) {
+        e->strafe_last_axis = 1;
+    } else if (vertical && !horizontal) {
+        e->strafe_last_axis = 2;
+    }
+    const uint8_t selected = (uint8_t)(vertical | horizontal);
+    if (selected != e->strafe_output_mask) {
+        /* New direction: press immediately. Opposite-key overlap with
+         * the previous choice does not change selection or reset cadence. */
+        e->strafe_output_mask = selected;
+        e->strafe_pulse_started_us = now_us;
+    }
+
+    /* Produce fresh key-down edges without forcing a directional square.
+     * A short off interval (at least two 1ms mapper ticks) distinguishes
+     * consecutive pulses. The selected direction stays latched through it. */
+    const uint16_t cadence = e->config.neo_step_ms;
+    uint16_t release_ms = (uint16_t)(cadence / 8u);
+    if (release_ms < 2) release_ms = 2;
+    if (release_ms > 8) release_ms = 8;
+    const int64_t elapsed_us = now_us > e->strafe_pulse_started_us ?
+                               now_us - e->strafe_pulse_started_us : 0;
+    const bool pulse_on = selected &&
+        elapsed_us % ((int64_t)cadence * 1000) <
+        (int64_t)(cadence - release_ms) * 1000;
+    uint8_t keys[2] = {0};
+    if (pulse_on) {
+        if (selected & 1u) keys[0] = KEY_W;
+        else if (selected & 4u) keys[0] = KEY_S;
+        if (selected & 2u) keys[1] = KEY_A;
+        else if (selected & 8u) keys[1] = KEY_D;
+    }
+    /* Mask only WASD on the OUTPUT copy. Preserve every other physical key. */
+    append_phase(out, keys, 2);
+}
 void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_t now_us)
 {
     if (!e || !out) return;
@@ -243,6 +314,7 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
     const uint16_t rising = (uint16_t)(mask & ~e->previous_mask);
     const bool escape = has_key(out, KEY_ESCAPE);
     const uint8_t physical_mask = physical_wasd(out);
+    const uint8_t previous_physical_mask = e->physical_wasd_mask;
     apply_socd(e, out, physical_mask);
     consume_triggers(e, out);
     e->previous_mask = mask;
@@ -274,19 +346,9 @@ void movement_actions_step(movement_actions_t *e, hid_input_state_t *out, int64_
                  (t / e->config.tap_pulse_ms) % 2 == 0)
             append_key(out, KEY_W);
         break;
-    case MOVEMENT_ACTION_NEO_STRAFE: {
-        static const uint8_t phases8[8][2] = {
-            {KEY_W, 0}, {KEY_W, KEY_D}, {KEY_D, 0}, {KEY_D, KEY_S},
-            {KEY_S, 0}, {KEY_S, KEY_A}, {KEY_A, 0}, {KEY_A, KEY_W}
-        };
-        static const uint8_t phases4[4][2] = {
-            {KEY_W, 0}, {KEY_D, 0}, {KEY_S, 0}, {KEY_A, 0}
-        };
-        const bool eight = e->loader.strafe_directions == 8;
-        const unsigned phase = (unsigned)(t / e->config.neo_step_ms) % (eight ? 8u : 4u);
-        append_phase(out, eight ? phases8[phase] : phases4[phase], 2);
+    case MOVEMENT_ACTION_NEO_STRAFE:
+        steer_strafe(e, out, physical_mask, previous_physical_mask, now_us);
         break;
-    }
     case MOVEMENT_ACTION_BUNNY_HOP:
         if (t % e->config.bunny_period_ms < e->config.bunny_down_ms)
             append_key(out, KEY_SPACE);
