@@ -343,3 +343,16 @@ Extra timing characteristic `f3641418` (v1, 18 bytes) contains profile
 and eight LE16 timings: bridge, Yuki, RAF, loot cadence, inspect cadence,
 finisher hold, armour stage, utility press. Writes require encrypted BLE.
 The original 8-field action timing characteristic remains separate.
+
+## Loader-style native HID input policy (optional, encrypted)
+
+Characteristic UUID `f3641419-00b0-4240-ba50-05ca45bf8abc` adds an
+independent, per-profile 11-byte packet (v1): `[1,profile,fps_lo,fps_hi,
+jump_key,crouch_key,jump_press_ms,crouch_press_ms,strafe_chord,
+strafe_directions,socd_policy]`. FPS=0 preserves manual timing; 60–360
+uses a nominal one-frame delay; press durations 1–30 ms; directions 4 or 8;
+SOCD 0 off, 1 neutral, 2 last-physical-input. Output usages support keyboard
+and HID modifier codes (0xE0–0xE7). Firmware rejects invalid combinations,
+including a jump press that is not shorter than the selected frame interval.
+All writes are encrypted and changes apply live. Profile Save persists them
+in NVS `action_load_1`, independently of legacy timing blobs.

@@ -91,3 +91,22 @@ The Windows client can opt in over encrypted BLE and inspect VID/PID eligibility
 It is **not** arbitrary vendor USB device cloning and does not claim that
 vendor software recognizes every peripheral. Actual drivers, physical report
 transactions and USB descriptor enumeration remain release acceptance tests.
+
+## Loader-style native HID movement validation gate (software + hardware)
+
+Software regression: `tests/test_movement_loader.c` checks physical-held WASD,
+chord activate/release, four/eight direction transitions, FPS pulse boundaries,
+trigger/output-key reuse, Escape cancellation, SOCD neutral/last-input priority
+and release recovery. `tests/test_profile_persistence.c` checks the separate
+FPS/action policy NVS record survives only an explicit Save; resetting a
+separate profile does not commit another profile's pending changes.
+
+On physical hardware, use a USB HID event capture at the PC boundary to verify
+2-ms press pulses at 60, 120, 140, 165, 200, 240, 300 and 360 FPS targets.
+Record **actual host report timestamps**, not only the mapper's time.
+Test initial W/A/S/D physically held, diagonal changes, simultaneous opposite
+presses, lost UART connection, USB re-enumeration and report-queue saturation.
+Reject production signoff if any release is lost, a physical held key remains
+incorrect after cancellation, output reports are missing, or actual USB
+intervals exceed the specified tolerance. No game success or broad FPS
+compatibility should be claimed from firmware-only tests.
