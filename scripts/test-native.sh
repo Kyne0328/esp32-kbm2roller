@@ -111,6 +111,12 @@ cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/movement_actions.c" "$root/tests/test_movement_actions.c" -o "$out"
 "$out"
 
+out="$root/.native-test-steered-strafe"
+cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
+  "$root/firmware/main/movement_actions.c" "$root/tests/test_steered_strafe.c" -o "$out"
+"$out"
+rm -f "$out"
+
 out="$root/.native-test-movement-loader"
 cc -std=c11 -Wall -Wextra -Werror -I"$root/firmware/main" \
   "$root/firmware/main/movement_actions.c" "$root/tests/test_movement_loader.c" -o "$out"

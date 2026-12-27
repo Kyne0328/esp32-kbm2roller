@@ -50,14 +50,20 @@ int main(void)
     movement_actions_init(&e);
     p = (hid_input_state_t){.keyboard_connected = true, .keys = {F7}};
     o = step(&e, p, 0);
-    assert(has(&o, W) && !has(&o, F7));
-    o = step(&e, p, 46);
-    assert(has(&o, W) && has(&o, D));
-    o = step(&e, p, 92);
+    assert(e.active == MOVEMENT_ACTION_NEO_STRAFE && !has(&o, W) && !has(&o, F7));
+    p.keys[1] = W;
+    o = step(&e, p, 10);
+    assert(has(&o, W) && !has(&o, D));
+    o = step(&e, p, 52); /* 42ms into period: release window */
+    assert(!has(&o, W) && !has(&o, D));
+    o = step(&e, p, 56); /* 46ms: fresh press in the same direction */
+    assert(has(&o, W) && !has(&o, D));
+    p.keys[1] = D; /* physical change, not forced eight-phase rotation */
+    o = step(&e, p, 58);
     assert(has(&o, D) && !has(&o, W));
     p.keys[0] = 0;
     o = step(&e, p, 100);
-    assert(e.active == MOVEMENT_ACTION_NONE && !has(&o, D));
+    assert(e.active == MOVEMENT_ACTION_NONE && has(&o, D));
 
     movement_actions_init(&e);
     p = (hid_input_state_t){.keyboard_connected = true, .keys = {F8, A}};

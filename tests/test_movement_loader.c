@@ -29,10 +29,10 @@ int main(void)
                            .modifiers=LCTRL};
     hid_input_state_t o = at(&m,p,1000);
     assert(m.active==MOVEMENT_ACTION_NEO_STRAFE && has(&o,W));
-    assert(!has(&o,SPACE) && !(o.modifiers & LCTRL));
-    /* The held physical W no longer silently suppresses directional phases. */
+    assert(has(&o,SPACE) && (o.modifiers & LCTRL));
+    /* W stays selected across periods: no automatic directional loop. */
     o=at(&m,p,47000);
-    assert(has(&o,D) && !has(&o,W));
+    assert(has(&o,W) && !has(&o,D));
     p.modifiers=0;
     o=at(&m,p,48000);
     assert(m.active==MOVEMENT_ACTION_NONE && has(&o,W) && has(&o,SPACE));
@@ -44,14 +44,15 @@ int main(void)
     o=at(&m,p,50000);
     assert(m.active==MOVEMENT_ACTION_NONE && has(&o,ESC));
 
-    /* 8-way diagonal phase works even when the opposite physical key is held. */
+    /* 8-way diagonals are selected by physically held keys, not timed phases. */
     movement_actions_init(&m); v=m.loader; v.strafe_directions=8;
     movement_actions_set_loader(&m,&v);
     p=(hid_input_state_t){.keyboard_connected=true,.keys={F7,S}};
-    o=at(&m,p,0); assert(has(&o,W) && !has(&o,S));
-    o=at(&m,p,46000); assert(has(&o,W) && has(&o,D) && !has(&o,S));
+    o=at(&m,p,0); assert(has(&o,S) && !has(&o,W));
+    p.keys[2]=D;
+    o=at(&m,p,46000); assert(has(&o,S) && has(&o,D) && !has(&o,W));
     p.keys[0]=0;
-    o=at(&m,p,47000); assert(has(&o,S) && !has(&o,W));
+    o=at(&m,p,47000); assert(has(&o,S) && has(&o,D));
 
     /* FPS-derived pulse + distinct release reports, with configurable C. */
     movement_actions_init(&m);
