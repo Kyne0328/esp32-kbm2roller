@@ -368,7 +368,6 @@ fn decode_action_extra_timing(data: &[u8]) -> Result<ActionExtraTiming, String> 
     Ok(t)
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ActionLoader {
     index: u8,
@@ -400,9 +399,17 @@ fn encode_action_loader(v: &ActionLoader) -> Result<[u8; 11], String> {
     }
     let fps = v.fps_target.to_le_bytes();
     Ok([
-        1, v.index, fps[0], fps[1], v.jump_key, v.crouch_key,
-        v.jump_press_ms, v.crouch_press_ms, u8::from(v.strafe_chord),
-        v.strafe_directions, v.socd_policy,
+        1,
+        v.index,
+        fps[0],
+        fps[1],
+        v.jump_key,
+        v.crouch_key,
+        v.jump_press_ms,
+        v.crouch_press_ms,
+        u8::from(v.strafe_chord),
+        v.strafe_directions,
+        v.socd_policy,
     ])
 }
 fn decode_action_loader(data: &[u8]) -> Result<ActionLoader, String> {
@@ -2305,21 +2312,26 @@ async fn write_action_extra_timing(
     Ok(())
 }
 
-
 #[tauri::command]
 async fn read_action_loader(
-    index: u8, state: State<'_, AppState>
+    index: u8,
+    state: State<'_, AppState>,
 ) -> Result<Option<ActionLoader>, String> {
     if index >= 3 {
         return Err("profile index is out of range".into());
     }
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
     let Some(ch) = connection.action_loader.as_ref() else {
         return Ok(None);
     };
     send_control(connection, CTRL_SELECT_EDIT, Some(index)).await?;
-    let packet = connection.peripheral.read(ch).await
+    let packet = connection
+        .peripheral
+        .read(ch)
+        .await
         .map_err(|e| format!("cannot read native input policy: {e}"))?;
     let policy = decode_action_loader(&packet)?;
     if policy.index != index {
@@ -2330,31 +2342,51 @@ async fn read_action_loader(
 
 #[tauri::command]
 async fn write_action_loader(
-    loader: ActionLoader, state: State<'_, AppState>
+    loader: ActionLoader,
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
     let new_data = encode_action_loader(&loader)?;
     let guard = state.connection.lock().await;
-    let connection = guard.as_ref().ok_or_else(|| "bridge is not connected".to_string())?;
-    let ch = connection.action_loader.as_ref()
+    let connection = guard
+        .as_ref()
+        .ok_or_else(|| "bridge is not connected".to_string())?;
+    let ch = connection
+        .action_loader
+        .as_ref()
         .ok_or_else(|| "update the s3pad firmware to configure loader-style input".to_string())?;
     send_control(connection, CTRL_SELECT_EDIT, Some(loader.index)).await?;
-    let original = connection.peripheral.read(ch).await
+    let original = connection
+        .peripheral
+        .read(ch)
+        .await
         .map_err(|e| format!("cannot snapshot native input policy: {e}"))?;
     if original.len() != new_data.len() {
         return Err("native input policy schema mismatch".into());
     }
     let result: Result<(), String> = async {
-        connection.peripheral.write(ch, &new_data, WriteType::WithResponse).await
+        connection
+            .peripheral
+            .write(ch, &new_data, WriteType::WithResponse)
+            .await
             .map_err(|e| format!("cannot write native input policy: {e}"))?;
-        let readback = connection.peripheral.read(ch).await
+        let readback = connection
+            .peripheral
+            .read(ch)
+            .await
             .map_err(|e| format!("cannot verify native input policy: {e}"))?;
         if readback != new_data {
             return Err("native input settings were not retained".into());
         }
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(reason) = result {
-        if connection.peripheral.write(ch, &original, WriteType::WithResponse).await.is_err() {
+        if connection
+            .peripheral
+            .write(ch, &original, WriteType::WithResponse)
+            .await
+            .is_err()
+        {
             return Err(format!("{reason}; rollback failed, reconnect and verify"));
         }
         return Err(format!("{reason}; previous policy restored"));
