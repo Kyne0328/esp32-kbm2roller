@@ -4,6 +4,18 @@ A production-oriented ESP32 bridge that converts **keyboard and mouse input into
 
 The USB build uses two ESP32-S3 boards: one reads the keyboard/mouse as a USB host, the other presents the controller to Windows. A separate BLE configuration link lets the Windows app tune profiles live without disconnecting the USB controller.
 
+## Repository layout and canonical implementations
+
+| Component | Canonical source | What it is |
+|---|---|---|
+| ESP32 input translator and native-HID movement actions | `firmware/main/`, especially `movement_actions.c` | Firmware running on ESP32; builds and tests live on `main` |
+| Windows BLE configurator | `config-app/` | Tauri desktop app that configures the ESP32 firmware |
+| Standalone Cyclone Movement Studio | [`standalone-movement-studio` branch](https://github.com/Kyne0328/esp32-kk/tree/standalone-movement-studio) | Independent Rust Windows application with its own input engine (`src/engine.rs`) |
+
+**These are not one merged executable.** Neo Strafe, Tap Strafe, and Bunny Hop are actions **inside the respective engines**, not obsolete standalone folders. Deleting `firmware/main/movement_actions.c` or the standalone `src/engine.rs` would delete the implemented actions. Likewise, the `config-app/ui/lab/` input laboratory is still embedded in the BLE configurator; it is not an unused separate installer.
+
+The main branch's firmware and Tauri configuration app remain the source of truth for ESP32 hardware. The separate standalone branch does not replace them.
+
 > The project is built for controller-input research, compatibility work, and first-party anti-cheat evaluation. Device identity, transport behavior, and input behavior are kept as separate layers so they can be measured independently.
 
 ## Configuration app
@@ -372,12 +384,19 @@ A single supported ESP32 can run the BLE-only bridge. See the build defaults und
 
 ## Native movement-action profiles
 
-The native keyboard/mouse identity supports opt-in F6-F10 action hotkeys
-for tap-strafe input pulses, an eight-direction strafe sequence, bunny-hop
-pulses, a timed jump/crouch sequence, and a manually triggered mantle-jump
-sequence. These operate **only in native HID mode**, preserve physical
-input ownership, and do not claim to infer in-game mantle/ground state.
-Timing options are currently configured in `s3pad` menuconfig, while the action activation keys and master enable are editable and savable over BLE in the Windows app.
+The native keyboard/mouse identity supports a single integrated movement-action
+engine with configurable per-profile triggers for Tap Strafe, Neo Strafe,
+Bunny Hop, Superglide, Mantle Jump, directional bridges and utility actions.
+The defaults now use nearby keys and mouse buttons instead of the older F6–F10
+layout; Neo also supports an **LCtrl+Space** activation chord and physical WASD
+steering. See the canonical [movement-action guide](docs/MOVEMENT-ACTIONS.md)
+for the actual default bindings and timing options.
+
+These actions operate **only in native HID mode**, preserve physical input
+ownership, and do not claim to infer in-game mantle/ground state. Their engine
+is part of `firmware/main/movement_actions.c`; no separate Neo Strafe or Bunny
+Hop project is required. The Windows BLE app edits native action settings and
+can persist them to device profiles.
 
 See [docs/MOVEMENT-ACTIONS.md](docs/MOVEMENT-ACTIONS.md) for controls,
 limitations, and verification.

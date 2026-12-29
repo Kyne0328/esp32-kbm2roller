@@ -11,8 +11,11 @@ Windows desktop configurator for the `s3pad` firmware. The wired Cyclone 2 XInpu
 - ADS sensitivity and blend time
 - Mouse 1-5 and keyboard button mappings
 - Independent native HID mouse X/Y scaling (25–400%) via the Native HID screen
-- Per-profile single-button native movement-action keys (F6-F10 defaults; editable
-  keyboard buttons or Mouse 4/5), master switch, and one-click reset
+- Per-profile native movement and utility action triggers (13 supported actions,
+  including Tap Strafe, Neo Strafe, Bunny Hop, Superglide, Mantle Jump and
+  directional bridges), master switch and one-click reset. Action triggers
+  are configurable keyboard buttons or Mouse 4/5; Neo Strafe also supports a
+  configurable LCtrl+Space chord.
 - Wheel up/down mappings and pulse duration
 - Live left/right stick and mouse telemetry
 - Save to NVS and reset-to-firmware-default actions
@@ -38,14 +41,14 @@ Requirements on Windows:
 Build:
 
 ```powershell
-cd config-app\\src-tauri
+cd config-app/src-tauri
 cargo build --release
 ```
 
 The executable is written to:
 
 ```text
-config-appsrc-tauri	argeteleasekbm-xinput-control.exe
+config-app/src-tauri/target/release/kbm-xinput-control.exe
 ```
 
 For an NSIS bundle, install the Tauri CLI and run `tauri build` from `config-app/src-tauri`.

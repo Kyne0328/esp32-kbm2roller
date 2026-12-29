@@ -1,27 +1,33 @@
+# ESP-IDF-generated firmware outputs and local overrides
 firmware/build*/
 firmware/sdkconfig
 firmware/sdkconfig.esp32*
 firmware/sdkconfig.old
 firmware/managed_components/
 firmware/dependencies.lock
-
-# lokalne nadpisania (gitignored, jesli kiedys beda potrzebne)
 firmware/sdkconfig.local
 firmware/sdkconfig.local.*
 !firmware/sdkconfig.local.example
-
-# pliki pomocnicze diagnostyki (nm, mapy)
-nm.txt
-
-# Klon repo referencyjnego (Mystfit/ESP32-BLE-CompositeHID) do generowania deskryptora Xbox.
-# Wygenerowany naglowek jest w repo, wiec do budowania ten katalog nie jest potrzebny.
-.ref/
-
-# Build po stronie Windows (scripts\build-native-win.bat) - osobny, zeby nie mieszac z WSL.
 firmware/build.win.*
 firmware/sdkconfig.win.*
 
-# Ustawienia lokalne (sciezki, port COM, wlasny sprzet) - wzor w AGENTS.local.example.md
-AGENTS.local.md
+# Desktop application build outputs (not checked-in sources)
+config-app/src-tauri/target/
+config-app/src-tauri/gen/
+config-app/node_modules/
+
+# Host-side test binaries, temporary diagnostics and Python caches
+.native-test-*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+nm.txt
 sdkconfig.h2.idf543
 sdkconfig.*.idf*
+
+# Reference clone used by descriptor generation; generated header is checked in
+.ref/
+
+# Local machine-specific ports, paths and hardware notes
+AGENTS.local.md
